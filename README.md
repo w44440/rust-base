@@ -70,11 +70,14 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 
 ## 本地开发
 
+本机数据库为 base-postgres 容器（`127.0.0.1:5432`），qc 项目专用库 `qc_go`。连接串见本地 `.env`（不提交到仓库），按需导出：
+
 ```bash
-cargo test        # 单元 + 集成测试
+set -a && source .env && set +a   # 读取本地 DATABASE_URL
+cargo test        # 单元 + 集成测试；PgRepo 集成测试未设 DATABASE_URL 时自动跳过
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo run         # 需本机已有 Postgres（默认 postgres://qc:qc@localhost:5432/qc，可用 DATABASE_URL 覆盖）
+cargo run         # 启动时自动执行数据库迁移
 ```
 
 ## 认证
