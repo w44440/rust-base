@@ -1,14 +1,23 @@
+// 集成测试辅助库：不同测试文件只使用其中一部分，整体放行死代码告警。
+#![allow(dead_code)]
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use qc_backend::auth::{KeyProvider, TokenValidator};
+use qc_backend::db::Pinger;
+use qc_backend::repo::Repo;
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
     pkcs1::{EncodeRsaPrivateKey, LineEnding},
     rand_core::OsRng,
     traits::PublicKeyParts,
 };
+use tower::ServiceExt;
 
 /// 一把 RSA 公钥的 JWK 形态（kid + n/e），签发方与内存 JWKS 共用。
 #[derive(Clone)]
@@ -101,6 +110,142 @@ pub fn now_ts() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+pub struct OkPinger;
+#[async_trait]
+impl Pinger for OkPinger {
+    async fn ping(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+pub struct DownPinger;
+#[async_trait]
+impl Pinger for DownPinger {
+    async fn ping(&self) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!("数据库不可用"))
+    }
+}
+
+const ISSUER: &str = "https://auth.example.com/oidc";
+const AUDIENCE: &str = "qc-api";
+
+/// 用内存 repo 构建完整应用，返回 router 与签发 token 用的密钥。
+pub fn test_app(repo: Arc<dyn Repo>) -> (axum::Router, TestKey) {
+    let key = TestKey::generate();
+    let validator = jwks_provider(&key, ISSUER, AUDIENCE);
+    let router = qc_backend::build_router(qc_backend::AppState {
+        pinger: Arc::new(OkPinger),
+        auth: Arc::new(validator),
+        repo,
+    });
+    (router, key)
+}
+
+pub fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {
+    let mut claims = serde_json::json!({
+        "sub": "user-42",
+        "username": "zhang-san",
+        "name": "张三",
+        "iss": ISSUER,
+        "aud": AUDIENCE,
+        "exp": now_ts() + 3600,
+    });
+    for (k, v) in overrides {
+        claims[k] = v.clone();
+    }
+    let payload = TestToken::new(&key.private_pem, claims);
+    payload.encode()
+}
+
+/// 发起带可选认证头的请求，返回状态码与 JSON 响应体。
+pub async fn send_json(
+    router: axum::Router,
+    method: &str,
+    path: &str,
+    auth_header: Option<String>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder().uri(path).method(method);
+    if let Some(h) = auth_header {
+        builder = builder.header(header::AUTHORIZATION, h);
+    }
+    let body = body
+        .map(|b| serde_json::to_vec(&b).unwrap())
+        .unwrap_or_default();
+    if !body.is_empty() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let request = builder.body(Body::from(body)).unwrap();
+    let resp = router.oneshot(request).await.unwrap();
+    let status = resp.status();
+    let resp_body = resp.into_body().collect().await.unwrap().to_bytes();
+    let value = serde_json::from_slice(&resp_body).unwrap_or(serde_json::Value::Null);
+    (status, value)
+}
+
+/// 发起 multipart 文件上传请求，返回状态码与 JSON 响应体。
+pub async fn send_upload(
+    router: axum::Router,
+    path: &str,
+    auth_header: Option<String>,
+    filename: &str,
+    content: &[u8],
+) -> (StatusCode, serde_json::Value) {
+    let boundary = "qc-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(
+        b"Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n",
+    );
+    body.extend_from_slice(content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let mut builder = Request::builder()
+        .uri(path)
+        .method("POST")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header(header::CONTENT_LENGTH, body.len());
+    if let Some(h) = auth_header {
+        builder = builder.header(header::AUTHORIZATION, h);
+    }
+    let request = builder.body(Body::from(body)).unwrap();
+    let resp = router.oneshot(request).await.unwrap();
+    let status = resp.status();
+    let resp_body = resp.into_body().collect().await.unwrap().to_bytes();
+    let value = serde_json::from_slice(&resp_body).unwrap_or(serde_json::Value::Null);
+    (status, value)
+}
+
+/// 发起原始请求（用于下载等非 JSON 响应），返回状态码、Content-Type 与字节。
+pub async fn send_raw(
+    router: axum::Router,
+    method: &str,
+    path: &str,
+    auth_header: Option<String>,
+) -> (StatusCode, Option<String>, Vec<u8>) {
+    let mut builder = Request::builder().uri(path).method(method);
+    if let Some(h) = auth_header {
+        builder = builder.header(header::AUTHORIZATION, h);
+    }
+    let request = builder.body(Body::empty()).unwrap();
+    let resp = router.oneshot(request).await.unwrap();
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, content_type, body.to_vec())
 }
 
 /// RFC 4648 base64url（无填充）。

@@ -9,6 +9,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qc_backend::db::Pinger;
+use qc_backend::repo::InMemoryRepo;
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -34,6 +35,7 @@ fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
     qc_backend::build_router(qc_backend::AppState {
         pinger: Arc::new(StubPinger { up: db_up }),
         auth: Arc::new(validator),
+        repo: Arc::new(InMemoryRepo::default()),
     })
 }
 

@@ -6,6 +6,7 @@ use qc_backend::{
     auth::{RemoteJwks, TokenValidator},
     config::Config,
     db::PgPinger,
+    repo::PgRepo,
     telemetry,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -29,13 +30,19 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("连接数据库失败")?;
 
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .context("执行数据库迁移失败")?;
+
     let state = AppState {
-        pinger: Arc::new(PgPinger(pool)),
+        pinger: Arc::new(PgPinger(pool.clone())),
         auth: Arc::new(TokenValidator::new(
             Arc::new(RemoteJwks::new(config.logto_jwks_uri)),
             &config.logto_issuer,
             &config.logto_audience,
         )),
+        repo: Arc::new(PgRepo::new(pool)),
     };
 
     let app = qc_backend::build_router(state);

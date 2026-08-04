@@ -14,18 +14,22 @@ use tower_http::trace::TraceLayer;
 use crate::{
     auth::{AuthUser, TokenValidator, require_auth},
     db::Pinger,
+    repo::Repo,
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub pinger: Arc<dyn Pinger>,
     pub auth: Arc<TokenValidator>,
+    pub repo: Arc<dyn Repo>,
 }
 
 pub fn build_router(state: AppState) -> Router {
     // /api/v1 整层挂认证中间件，新增 API 路由自动受保护，无需逐 handler 处理。
     let api = Router::new()
         .route("/whoami", get(whoami))
+        .nest("/customers", crate::customers::router())
+        .nest("/templates", crate::templates::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()

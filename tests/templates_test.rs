@@ -1,0 +1,581 @@
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::{send_json, send_raw, send_upload, test_app, token};
+use qc_backend::repo::InMemoryRepo;
+use serde_json::json;
+
+const EXCEL: &[u8] = b"PK\x03\x04fake-xlsx-content";
+
+fn app() -> (axum::Router, common::TestKey) {
+    test_app(Arc::new(InMemoryRepo::default()))
+}
+
+async fn create_customer(router: &axum::Router, key: &common::TestKey, name: &str) -> i64 {
+    let t = token(key, &[]);
+    let (_, body) = send_json(
+        router.clone(),
+        "POST",
+        "/api/v1/customers",
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": name})),
+    )
+    .await;
+    body["id"].as_i64().expect("创建客户成功")
+}
+
+#[tokio::test]
+async fn upload_requires_auth() {
+    let (router, _) = app();
+    let (status, body) = send_upload(
+        router,
+        "/api/v1/customers/1/templates",
+        None,
+        "模板.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "missing_token");
+}
+
+#[tokio::test]
+async fn upload_creates_pending_version_1() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let (status, body) = send_upload(
+        router,
+        &format!("/api/v1/customers/{customer_id}/templates"),
+        Some(format!("Bearer {t}")),
+        "模板.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["version"], 1);
+    assert_eq!(body["status"], "pending");
+    assert_eq!(body["filename"], "模板.xlsx");
+    assert!(body["product_model"].is_null());
+    assert!(body["id"].is_i64());
+    assert!(body["created_at"].is_i64());
+}
+
+#[tokio::test]
+async fn upload_increments_version_per_customer() {
+    let (router, key) = app();
+    let customer_a = create_customer(&router, &key, "客户A").await;
+    let customer_b = create_customer(&router, &key, "客户B").await;
+    let t = token(&key, &[]);
+    let path_a = format!("/api/v1/customers/{customer_a}/templates");
+    let path_b = format!("/api/v1/customers/{customer_b}/templates");
+
+    let (_, v1) = send_upload(
+        router.clone(),
+        &path_a,
+        Some(format!("Bearer {t}")),
+        "a.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(v1["version"], 1);
+    let (_, v2) = send_upload(
+        router.clone(),
+        &path_a,
+        Some(format!("Bearer {t}")),
+        "a2.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(v2["version"], 2);
+    let (_, v1b) = send_upload(
+        router,
+        &path_b,
+        Some(format!("Bearer {t}")),
+        "b.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(v1b["version"], 1);
+}
+
+#[tokio::test]
+async fn upload_to_missing_customer_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, body) = send_upload(
+        router,
+        "/api/v1/customers/999/templates",
+        Some(format!("Bearer {t}")),
+        "模板.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "not_found");
+}
+
+#[tokio::test]
+async fn upload_without_file_field_returns_400() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let (status, _) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/customers/{customer_id}/templates"),
+        Some(format!("Bearer {t}")),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn download_returns_original_file_and_filename() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let (_, created) = send_upload(
+        router.clone(),
+        &format!("/api/v1/customers/{customer_id}/templates"),
+        Some(format!("Bearer {t}")),
+        "模板.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+
+    let (status, content_type, bytes) = send_raw(
+        router,
+        "GET",
+        &format!("/api/v1/templates/{id}/file"),
+        Some(format!("Bearer {t}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        content_type.as_deref(),
+        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    );
+    assert_eq!(bytes, EXCEL);
+}
+
+#[tokio::test]
+async fn download_missing_template_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, _, _) = send_raw(
+        router,
+        "GET",
+        "/api/v1/templates/999/file",
+        Some(format!("Bearer {t}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn list_versions_shows_all_versions_ascending() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v1.xlsx",
+        EXCEL,
+    )
+    .await;
+    send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v2.xlsx",
+        EXCEL,
+    )
+    .await;
+
+    let (status, list) = send_json(router, "GET", &path, Some(format!("Bearer {t}")), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let versions: Vec<i64> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["version"].as_i64().unwrap())
+        .collect();
+    assert_eq!(versions, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn list_versions_of_missing_customer_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, _) = send_json(
+        router,
+        "GET",
+        "/api/v1/customers/999/templates",
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn set_product_model_returns_it_in_template() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+
+    let (status, body) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号X-100"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["product_model"], "型号X-100");
+}
+
+#[tokio::test]
+async fn set_product_model_reuses_record_for_same_customer_and_model() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, v1) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v1.xlsx",
+        EXCEL,
+    )
+    .await;
+    let (_, v2) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v2.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id1 = v1["id"].as_i64().unwrap();
+    let id2 = v2["id"].as_i64().unwrap();
+
+    for id in [id1, id2] {
+        let (status, body) = send_json(
+            router.clone(),
+            "POST",
+            &format!("/api/v1/templates/{id}/product-model"),
+            Some(format!("Bearer {t}")),
+            Some(json!({"name": "型号X-100"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["product_model"], "型号X-100");
+    }
+    let (_, list) = send_json(router, "GET", &path, Some(format!("Bearer {t}")), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["product_model"], "型号X-100");
+    assert_eq!(list[1]["product_model"], "型号X-100");
+}
+
+#[tokio::test]
+async fn set_product_model_rejects_blank_name() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+
+    let (status, _) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "  "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn set_product_model_on_missing_template_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, body) = send_json(
+        router,
+        "POST",
+        "/api/v1/templates/999/product-model",
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号X-100"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "not_found");
+}
+
+#[tokio::test]
+async fn activate_without_product_model_returns_conflict() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+
+    let (status, body) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+}
+
+async fn confirm_model(router: &axum::Router, key: &common::TestKey, id: i64) {
+    let t = token(key, &[]);
+    let (status, body) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号X-100"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["product_model"], "型号X-100");
+}
+
+#[tokio::test]
+async fn activate_makes_version_active() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    assert_eq!(created["status"], "pending");
+    let id = created["id"].as_i64().unwrap();
+    confirm_model(&router, &key, id).await;
+
+    let (status, body) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "active");
+
+    let (_, list) = send_json(router, "GET", &path, Some(format!("Bearer {t}")), None).await;
+    assert_eq!(list.as_array().unwrap()[0]["status"], "active");
+}
+
+#[tokio::test]
+async fn set_product_model_after_activate_returns_conflict() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    confirm_model(&router, &key, id).await;
+    let (status, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号Y-200"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+}
+
+#[tokio::test]
+async fn activate_active_version_returns_conflict() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    confirm_model(&router, &key, id).await;
+
+    let (status, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+}
+
+#[tokio::test]
+async fn activate_missing_template_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, _) = send_json(
+        router,
+        "POST",
+        "/api/v1/templates/999/activate",
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_customer_with_templates_returns_conflict() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+
+    let (status, body) = send_json(
+        router,
+        "DELETE",
+        &format!("/api/v1/customers/{customer_id}"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+}
+
+#[tokio::test]
+async fn get_single_template_returns_detail() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, created) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "t.xlsx",
+        EXCEL,
+    )
+    .await;
+    let id = created["id"].as_i64().unwrap();
+    confirm_model(&router, &key, id).await;
+
+    let (status, body) = send_json(
+        router,
+        "GET",
+        &format!("/api/v1/templates/{id}"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], id);
+    assert_eq!(body["product_model"], "型号X-100");
+    assert_eq!(body["version"], 1);
+}
+
+#[tokio::test]
+async fn get_missing_template_returns_404() {
+    let (router, key) = app();
+    let t = token(&key, &[]);
+    let (status, _) = send_json(
+        router,
+        "GET",
+        "/api/v1/templates/999",
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

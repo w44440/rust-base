@@ -27,6 +27,32 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 
 端口约定：`cargo run` 本机开发默认 **3003**，容器内固定 **3000**，compose 对外发布 **3013**——三者同机运行互不冲突。
 
+## API
+
+除 `/healthz` 外所有接口要求 `Authorization: Bearer <token>`。
+
+### 客户
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/customers` | 客户列表 |
+| `POST` | `/api/v1/customers` | 创建客户，body `{"name": "..."}`，重名返回 409 |
+| `PATCH` | `/api/v1/customers/{id}` | 改名，body `{"name": "..."}` |
+| `DELETE` | `/api/v1/customers/{id}` | 删除客户；名下有模板时返回 409 |
+
+### 报告模板
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/customers/{customer_id}/templates` | 上传 Excel 原件（multipart 字段 `file`），版本号按客户自动递增，新版本为"待确认" |
+| `GET` | `/api/v1/customers/{customer_id}/templates` | 该客户模板版本列表（含产品型号、状态） |
+| `GET` | `/api/v1/templates/{id}` | 单版本详情（产品型号、状态），确认阶段查看 |
+| `POST` | `/api/v1/templates/{id}/activate` | 待确认 → 已生效；须已确认产品型号，非待确认返回 409 |
+| `POST` | `/api/v1/templates/{id}/product-model` | 确认阶段设置/修改产品型号，body `{"name": "..."}`，同客户同型号复用记录；已生效版本不可改 |
+| `GET` | `/api/v1/templates/{id}/file` | 下载 Excel 原件 |
+
+产品型号不单独维护：由大模型从 Excel 中自动提取（见 ticket 03）后，在确认阶段通过 `product-model` 接口查看与修改。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -64,6 +90,10 @@ cargo run         # 需本机已有 Postgres（默认 postgres://qc:qc@localhost
 - `src/config.rs` — 环境变量配置（含测试）
 - `src/auth.rs` — JWT 校验（`TokenValidator`）+ 密钥提供抽象（`KeyProvider`，测试注入内存 JWKS）
 - `src/db.rs` — 数据库连通性探测（`Pinger` 抽象）
+- `src/repo/` — 数据访问 seam：`Repo` trait、Postgres 实现、测试用内存实现
+- `src/api.rs` — API 错误响应（`RepoError` → HTTP 状态码）
+- `src/customers.rs` / `src/templates.rs` — 客户与报告模板 HTTP handlers
 - `src/telemetry.rs` — tracing + OTLP 初始化
 - `src/app.rs` — 路由组装与健康检查
-- `tests/` — 集成测试（真实 RSA 密钥对签发/校验 token）
+- `migrations/` — sqlx 迁移（启动时自动执行）
+- `tests/` — 集成测试（真实 RSA 密钥对签发/校验 token，内存 repo 注入）
