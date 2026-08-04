@@ -16,5 +16,5 @@ RUN apt-get update \
 
 COPY --from=builder /app/target/release/qc-backend /usr/local/bin/qc-backend
 
-EXPOSE 8080
+EXPOSE 3000
 ENTRYPOINT ["qc-backend"]

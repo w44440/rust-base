@@ -8,33 +8,35 @@ QC 检测报告管理系统的后端服务（Rust / axum / Postgres）。本阶�
 docker compose up --build
 ```
 
-启动后：
+启动后（容器内监听 3000，compose 发布到宿主机 **3013**，可用 `APP_PORT` 覆盖）：
 
-- `GET http://localhost:8080/healthz` — 健康检查（公开，含数据库连通性）
-- `GET http://localhost:8080/api/v1/whoami` — 受保护接口示例（需有效 Logto token）
+- `GET http://localhost:3013/healthz` — 健康检查（公开，含数据库连通性）
+- `GET http://localhost:3013/api/v1/whoami` — 受保护接口示例（需有效 Logto token）
 
 ```bash
 # 健康检查
-curl http://localhost:8080/healthz
+curl http://localhost:3013/healthz
 # {"status":"ok","db":"up"}
 
 # 未带 token → 401
-curl -i http://localhost:8080/api/v1/whoami
+curl -i http://localhost:3013/api/v1/whoami
 
 # 带有效 Logto token
-curl -H "Authorization: Bearer <token>" http://localhost:8080/api/v1/whoami
+curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 ```
+
+端口约定：`cargo run` 本机开发默认 **3003**，容器内固定 **3000**，compose 对外发布 **3013**——三者同机运行互不冲突。
 
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | 监听地址 |
-| `PORT` | `8080` | 监听端口 |
+| `PORT` | `3003` | 监听端口（compose 中显式设为 3000） |
 | `DATABASE_URL` | `postgres://qc:qc@localhost:5432/qc` | Postgres 连接串 |
 | `LOGTO_ISSUER` | （空） | Logto OIDC issuer，如 `https://auth.example.com/oidc` |
 | `LOGTO_JWKS_URI` | `{issuer}/jwks` | JWKS 端点，可显式覆盖 |
-| `LOGTO_AUDIENCE` | （空） | 期望的 JWT audience |
+| `LOGTO_AUDIENCE` | （空） | 期望的 JWT audience；配置了 `LOGTO_ISSUER` 时必填，否则服务启动即报错 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | （空） | OTLP 网关 host（如 `http://collector:4318`），导出器自动追加 `/v1/traces`、`/v1/logs`；完整 URL 用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`。不设置则仅输出 JSON 日志 |
 | `RUST_LOG` | `info` | 日志级别 |
 
@@ -46,7 +48,7 @@ curl -H "Authorization: Bearer <token>" http://localhost:8080/api/v1/whoami
 cargo test        # 单元 + 集成测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo run         # 需本地 Postgres，或用 docker compose up -d db
+cargo run         # 需本机已有 Postgres（默认 postgres://qc:qc@localhost:5432/qc，可用 DATABASE_URL 覆盖）
 ```
 
 ## 认证

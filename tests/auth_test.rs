@@ -14,36 +14,27 @@ use tower::ServiceExt;
 
 use common::{TestKey, TestToken, jwks_provider, now_ts};
 
-struct OkPinger;
+struct StubPinger {
+    up: bool,
+}
+
 #[async_trait]
-impl Pinger for OkPinger {
+impl Pinger for StubPinger {
     async fn ping(&self) -> anyhow::Result<()> {
-        Ok(())
+        if self.up {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("数据库不可用"))
+        }
     }
 }
 
-struct DownPinger;
-#[async_trait]
-impl Pinger for DownPinger {
-    async fn ping(&self) -> anyhow::Result<()> {
-        Err(anyhow::anyhow!("数据库不可用"))
-    }
-}
-
-fn app_with(key: &TestKey, pinger: Arc<dyn Pinger>) -> axum::Router {
+fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
     let validator = jwks_provider(key, "https://auth.example.com/oidc", "qc-api");
     qc_backend::build_router(qc_backend::AppState {
-        pinger,
+        pinger: Arc::new(StubPinger { up: db_up }),
         auth: Arc::new(validator),
     })
-}
-
-fn ok_app(key: &TestKey) -> axum::Router {
-    app_with(key, Arc::new(OkPinger))
-}
-
-fn down_app(key: &TestKey) -> axum::Router {
-    app_with(key, Arc::new(DownPinger))
 }
 
 fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {
@@ -84,7 +75,7 @@ async fn get(
 #[tokio::test]
 async fn healthz_is_public_and_ok_when_db_up() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let (status, body) = get(router, "/healthz", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"status": "ok", "db": "up"}));
@@ -93,7 +84,7 @@ async fn healthz_is_public_and_ok_when_db_up() {
 #[tokio::test]
 async fn healthz_reports_503_when_db_down() {
     let key = TestKey::generate();
-    let router = down_app(&key);
+    let router = app_with(&key, false);
     let (status, body) = get(router, "/healthz", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, json!({"status": "degraded", "db": "down"}));
@@ -102,7 +93,7 @@ async fn healthz_reports_503_when_db_down() {
 #[tokio::test]
 async fn protected_route_rejects_missing_token() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let (status, body) = get(router, "/api/v1/whoami", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "missing_token");
@@ -111,7 +102,7 @@ async fn protected_route_rejects_missing_token() {
 #[tokio::test]
 async fn protected_route_rejects_garbage_token() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let (status, body) = get(
         router,
         "/api/v1/whoami",
@@ -125,7 +116,7 @@ async fn protected_route_rejects_garbage_token() {
 #[tokio::test]
 async fn protected_route_rejects_wrong_scheme() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let t = token(&key, &[]);
     let (status, body) = get(router, "/api/v1/whoami", Some(format!("Basic {t}"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -135,7 +126,7 @@ async fn protected_route_rejects_wrong_scheme() {
 #[tokio::test]
 async fn protected_route_rejects_expired_token() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let t = token(&key, &[("exp", json!(now_ts() - 3600))]);
     let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -145,7 +136,7 @@ async fn protected_route_rejects_expired_token() {
 #[tokio::test]
 async fn protected_route_rejects_wrong_issuer() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let t = token(&key, &[("iss", json!("https://evil.example.com"))]);
     let (status, _) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -154,7 +145,7 @@ async fn protected_route_rejects_wrong_issuer() {
 #[tokio::test]
 async fn protected_route_rejects_wrong_audience() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let t = token(&key, &[("aud", json!("other-app"))]);
     let (status, _) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -163,17 +154,11 @@ async fn protected_route_rejects_wrong_audience() {
 #[tokio::test]
 async fn protected_route_rejects_token_signed_by_other_key() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let other = TestKey::generate();
 
-    let claims = serde_json::json!({
-        "sub": "user-42",
-        "iss": "https://auth.example.com/oidc",
-        "aud": "qc-api",
-        "exp": now_ts() + 3600,
-    });
-    let payload = TestToken::new(&other.private_pem, claims);
-    let t = payload.encode();
+    // 同 kid、同 claims，但用另一把私钥签名
+    let t = token(&other, &[]);
 
     let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -183,7 +168,7 @@ async fn protected_route_rejects_token_signed_by_other_key() {
 #[tokio::test]
 async fn protected_route_accepts_valid_token_and_returns_user() {
     let key = TestKey::generate();
-    let router = ok_app(&key);
+    let router = app_with(&key, true);
     let t = token(&key, &[]);
     let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
     assert_eq!(status, StatusCode::OK);

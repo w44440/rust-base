@@ -8,12 +8,12 @@ use anyhow::Context;
 use async_trait::async_trait;
 use axum::{
     Json,
-    extract::{FromRef, FromRequestParts, State},
+    extract::{Request, State},
     http::{
-        StatusCode,
+        HeaderMap, StatusCode,
         header::{AUTHORIZATION, WWW_AUTHENTICATE},
-        request::Parts,
     },
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
@@ -98,12 +98,21 @@ impl RemoteJwks {
 #[async_trait]
 impl KeyProvider for RemoteJwks {
     async fn decoding_key(&self, kid: &str) -> anyhow::Result<Option<DecodingKey>> {
-        if let Some(cache) = self.cache.read().expect("cache poisoned").as_ref()
-            && cache.is_fresh()
-        {
-            return Ok(cache.get(kid));
+        let cached = {
+            let guard = self.cache.read().expect("cache poisoned");
+            guard.as_ref().and_then(|c| {
+                if c.is_fresh() {
+                    c.get(kid).map(Some)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(key) = cached {
+            return Ok(key);
         }
 
+        // 缓存缺失、已过期，或 kid 未命中（Logto 可能轮换了密钥）：重新拉取一次
         let keys = self.fetch().await?;
         let mut guard = self.cache.write().expect("cache poisoned");
         *guard = Some(JwksCache {
@@ -203,6 +212,38 @@ impl AuthUser {
             .or(self.username.as_deref())
             .unwrap_or(&self.sub)
     }
+
+    /// 从请求头提取 Bearer token 并完成校验。
+    async fn from_headers(state: &AppState, headers: &HeaderMap) -> Result<Self, AuthRejection> {
+        let header = headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| AuthRejection::new("missing_token", "缺少 Authorization 头"))?;
+
+        let token = header
+            .strip_prefix("Bearer ")
+            .ok_or_else(|| AuthRejection::new("invalid_scheme", "认证方案必须是 Bearer"))?;
+
+        let claims = state
+            .auth
+            .verify(token)
+            .await
+            .map_err(|e| AuthRejection::new("invalid_token", e.to_string()))?;
+
+        Ok(claims.into())
+    }
+}
+
+/// `/api/v1` 整层的路由中间件：校验通过后把 `AuthUser` 放入请求扩展，
+/// handler 用 `Extension<AuthUser>` 获取，新增路由自动受保护。
+pub async fn require_auth(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, AuthRejection> {
+    let user = AuthUser::from_headers(&state, req.headers()).await?;
+    req.extensions_mut().insert(user);
+    Ok(next.run(req).await)
 }
 
 pub struct AuthRejection {
@@ -230,37 +271,5 @@ impl IntoResponse for AuthRejection {
             })),
         )
             .into_response()
-    }
-}
-
-impl<S> FromRequestParts<S> for AuthUser
-where
-    S: Send + Sync,
-    AppState: FromRef<S>,
-{
-    type Rejection = AuthRejection;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let State(state) = State::<AppState>::from_request_parts(parts, state)
-            .await
-            .map_err(|_| AuthRejection::new("unauthorized", "缺少认证状态"))?;
-
-        let header = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| AuthRejection::new("missing_token", "缺少 Authorization 头"))?;
-
-        let token = header
-            .strip_prefix("Bearer ")
-            .ok_or_else(|| AuthRejection::new("invalid_scheme", "认证方案必须是 Bearer"))?;
-
-        let claims = state
-            .auth
-            .verify(token)
-            .await
-            .map_err(|e| AuthRejection::new("invalid_token", e.to_string()))?;
-
-        Ok(claims.into())
     }
 }

@@ -13,6 +13,10 @@ use sqlx::postgres::PgPoolOptions;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = Config::from_env();
+    anyhow::ensure!(
+        config.logto_issuer.is_empty() || !config.logto_audience.is_empty(),
+        "已配置 LOGTO_ISSUER 时必须同时配置 LOGTO_AUDIENCE，否则 audience 校验会被静默跳过"
+    );
     let _telemetry = telemetry::init(&config)?;
 
     if config.logto_jwks_uri.is_empty() {

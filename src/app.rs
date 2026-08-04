@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::State,
     http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -11,7 +12,7 @@ use serde_json::json;
 use tower_http::trace::TraceLayer;
 
 use crate::{
-    auth::{AuthUser, TokenValidator},
+    auth::{AuthUser, TokenValidator, require_auth},
     db::Pinger,
 };
 
@@ -22,9 +23,14 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    // /api/v1 整层挂认证中间件，新增 API 路由自动受保护，无需逐 handler 处理。
+    let api = Router::new()
+        .route("/whoami", get(whoami))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/api/v1/whoami", get(whoami))
+        .nest("/api/v1", api)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -44,8 +50,8 @@ async fn healthz(State(state): State<AppState>) -> Response {
     }
 }
 
-/// 受保护接口示例：携带有效 Logto token 才能访问，返回用户身份。
-async fn whoami(user: AuthUser) -> Json<serde_json::Value> {
+/// 受保护接口示例：认证中间件校验通过后从请求扩展取得用户身份。
+async fn whoami(Extension(user): Extension<AuthUser>) -> Json<serde_json::Value> {
     Json(json!({
         "sub": user.sub,
         "name": user.display_name(),

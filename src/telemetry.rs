@@ -13,22 +13,21 @@ pub struct TelemetryGuard {
 
 impl Drop for TelemetryGuard {
     fn drop(&mut self) {
-        if let Some(tracer) = &self.tracer
-            && let Err(e) = tracer.shutdown()
-        {
-            tracing::error!(error = %e, "关闭 OTLP tracer 失败");
-        }
-        if let Some(logger) = &self.logger
-            && let Err(e) = logger.shutdown()
-        {
-            tracing::error!(error = %e, "关闭 OTLP logger 失败");
+        let shutdowns = [
+            ("tracer", self.tracer.as_ref().map(|p| p.shutdown())),
+            ("logger", self.logger.as_ref().map(|p| p.shutdown())),
+        ];
+        for (name, result) in shutdowns {
+            if let Some(Err(e)) = result {
+                tracing::error!(error = %e, "关闭 OTLP {name} 失败");
+            }
         }
     }
 }
 
 /// 初始化日志与追踪：结构化 JSON 日志输出到 stdout；
-/// 配置了 OTEL_EXPORTER_OTLP_ENDPOINT（或 *_TRACES_ENDPOINT）时，
-/// traces 与 logs 经 OTLP/HTTP 批量导出。
+/// 配置了任一端点变量（OTEL_EXPORTER_OTLP_ENDPOINT 或 per-signal 的
+/// *_TRACES_ENDPOINT / *_LOGS_ENDPOINT）时，traces 与 logs 经 OTLP/HTTP 批量导出。
 ///
 /// endpoint 遵循 OpenTelemetry 规范语义，由导出器自行读取环境变量：
 /// 完整 URL 用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`，
@@ -48,13 +47,13 @@ pub fn init(config: &Config) -> anyhow::Result<TelemetryGuard> {
             .with_span_list(true),
     );
 
-    let Some(_endpoint) = &config.otel_endpoint else {
+    if !config.otel_enabled {
         registry.init();
         return Ok(TelemetryGuard {
             tracer: None,
             logger: None,
         });
-    };
+    }
 
     let tracer_provider = SdkTracerProvider::builder()
         .with_batch_exporter(

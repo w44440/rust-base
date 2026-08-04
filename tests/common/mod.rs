@@ -10,11 +10,17 @@ use rsa::{
     traits::PublicKeyParts,
 };
 
+/// 一把 RSA 公钥的 JWK 形态（kid + n/e），签发方与内存 JWKS 共用。
+#[derive(Clone)]
+pub struct PublicJwk {
+    pub kid: String,
+    pub n: String,
+    pub e: String,
+}
+
 pub struct TestKey {
     pub private_pem: String,
-    pub kid: String,
-    n: String,
-    e: String,
+    pub public: PublicJwk,
 }
 
 impl TestKey {
@@ -29,20 +35,19 @@ impl TestKey {
         let e = b64u(&public.e().to_bytes_be());
         Self {
             private_pem,
-            kid: "test-key-1".to_string(),
-            n,
-            e,
+            public: PublicJwk {
+                kid: "test-key-1".to_string(),
+                n,
+                e,
+            },
         }
     }
 }
 
 /// 用内存 JWKS 构造验证器，避免测试走网络。
 pub fn jwks_provider(key: &TestKey, issuer: &str, audience: &str) -> TokenValidator {
-    #[derive(Clone)]
     struct MemoryJwks {
-        kid: String,
-        n: String,
-        e: String,
+        jwk: PublicJwk,
     }
 
     #[async_trait]
@@ -51,19 +56,17 @@ pub fn jwks_provider(key: &TestKey, issuer: &str, audience: &str) -> TokenValida
             &self,
             kid: &str,
         ) -> anyhow::Result<Option<jsonwebtoken::DecodingKey>> {
-            if kid != self.kid {
+            if kid != self.jwk.kid {
                 return Ok(None);
             }
-            let key = jsonwebtoken::DecodingKey::from_rsa_components(&self.n, &self.e)?;
+            let key = jsonwebtoken::DecodingKey::from_rsa_components(&self.jwk.n, &self.jwk.e)?;
             Ok(Some(key))
         }
     }
 
     TokenValidator::new(
         Arc::new(MemoryJwks {
-            kid: key.kid.clone(),
-            n: key.n.clone(),
-            e: key.e.clone(),
+            jwk: key.public.clone(),
         }),
         issuer,
         audience,

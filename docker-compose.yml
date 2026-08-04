@@ -12,13 +12,16 @@ services:
       retries: 10
     volumes:
       - pgdata:/var/lib/postgresql/data
-    # 默认不暴露端口；需要外部连接调试时取消注释
+    # 默认不暴露端口（本地开发推荐使用本机已有 Postgres）；
+    # 如需让宿主机直连 compose 里的 db，取消注释（与默认 DATABASE_URL 端口一致）
     # ports:
-    #   - "5433:5432"
+    #   - "5432:5432"
 
   app:
     build: .
     environment:
+      # 容器内监听 3000（axum 惯例）；本机 cargo run 默认 3003，两者同机不冲突
+      PORT: "3000"
       DATABASE_URL: postgres://qc:qc@db:5432/qc
       # Logto OIDC issuer；未配置时受保护接口拒绝所有请求
       LOGTO_ISSUER: ${LOGTO_ISSUER:-}
@@ -28,12 +31,12 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RUST_LOG: ${RUST_LOG:-info}
     ports:
-      - "${APP_PORT:-8081}:8080"
+      - "${APP_PORT:-3013}:3000"
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/healthz"]
       interval: 10s
       timeout: 3s
       retries: 5

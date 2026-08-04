@@ -9,6 +9,8 @@ pub const CONFIG_KEYS: &[&str] = &[
     "LOGTO_JWKS_URI",
     "LOGTO_AUDIENCE",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
     "RUST_LOG",
 ];
 
@@ -20,7 +22,8 @@ pub struct Config {
     pub logto_issuer: String,
     pub logto_jwks_uri: String,
     pub logto_audience: String,
-    pub otel_endpoint: Option<String>,
+    /// 是否启用 OTLP 导出：任一端点变量非空即启用，具体端点由导出器自行读取环境变量。
+    pub otel_enabled: bool,
     pub log_level: String,
 }
 
@@ -36,19 +39,23 @@ impl Config {
         });
         let port = env::var("PORT").ok().and_then(|v| v.parse().ok());
         if env::var_os("PORT").is_some() && port.is_none() {
-            tracing::warn!("PORT 解析失败，回退到默认端口 8080");
+            tracing::warn!("PORT 解析失败，回退到默认端口 3003");
         }
         Self {
             host: env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string()),
-            port: port.unwrap_or(8080),
+            port: port.unwrap_or(3003),
             database_url: env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "postgres://qc:qc@localhost:5432/qc".to_string()),
             logto_issuer,
             logto_jwks_uri,
             logto_audience: env::var("LOGTO_AUDIENCE").unwrap_or_default(),
-            otel_endpoint: env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-                .ok()
-                .filter(|v| !v.trim().is_empty()),
+            otel_enabled: [
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+            ]
+            .iter()
+            .any(|k| env::var(k).is_ok_and(|v| !v.trim().is_empty())),
             log_level: env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string()),
         }
     }
@@ -87,12 +94,12 @@ mod tests {
         let _guard = EnvGuard::with_vars(&[]);
         let cfg = Config::from_env();
         assert_eq!(cfg.host, "0.0.0.0");
-        assert_eq!(cfg.port, 8080);
+        assert_eq!(cfg.port, 3003);
         assert_eq!(cfg.database_url, "postgres://qc:qc@localhost:5432/qc");
         assert_eq!(cfg.logto_issuer, "");
         assert_eq!(cfg.logto_jwks_uri, "");
         assert_eq!(cfg.logto_audience, "");
-        assert_eq!(cfg.otel_endpoint, None);
+        assert!(!cfg.otel_enabled);
         assert_eq!(cfg.log_level, "info");
     }
 
@@ -115,7 +122,7 @@ mod tests {
         assert_eq!(cfg.logto_issuer, "https://auth.example.com/oidc");
         assert_eq!(cfg.logto_jwks_uri, "https://auth.example.com/oidc/jwks");
         assert_eq!(cfg.logto_audience, "qc-api");
-        assert_eq!(cfg.otel_endpoint, Some("http://collector:4318".to_string()));
+        assert!(cfg.otel_enabled);
         assert_eq!(cfg.log_level, "debug");
     }
 
@@ -135,6 +142,17 @@ mod tests {
         let _lock = ENV_LOCK.lock().unwrap();
         let _guard = EnvGuard::with_vars(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "  ")]);
         let cfg = Config::from_env();
-        assert_eq!(cfg.otel_endpoint, None);
+        assert!(!cfg.otel_enabled);
+    }
+
+    #[test]
+    fn per_signal_endpoint_alone_enables_otel() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::with_vars(&[(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://collector:4318/v1/traces",
+        )]);
+        let cfg = Config::from_env();
+        assert!(cfg.otel_enabled);
     }
 }
