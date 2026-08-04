@@ -1,0 +1,92 @@
+use anyhow::Context;
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_sdk::{logs::SdkLoggerProvider, trace::SdkTracerProvider};
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
+
+use crate::config::Config;
+
+/// 持有 tracer/logger provider 以在进程退出时冲刷并关闭导出器。
+pub struct TelemetryGuard {
+    tracer: Option<SdkTracerProvider>,
+    logger: Option<SdkLoggerProvider>,
+}
+
+impl Drop for TelemetryGuard {
+    fn drop(&mut self) {
+        if let Some(tracer) = &self.tracer
+            && let Err(e) = tracer.shutdown()
+        {
+            tracing::error!(error = %e, "关闭 OTLP tracer 失败");
+        }
+        if let Some(logger) = &self.logger
+            && let Err(e) = logger.shutdown()
+        {
+            tracing::error!(error = %e, "关闭 OTLP logger 失败");
+        }
+    }
+}
+
+/// 初始化日志与追踪：结构化 JSON 日志输出到 stdout；
+/// 配置了 OTEL_EXPORTER_OTLP_ENDPOINT（或 *_TRACES_ENDPOINT）时，
+/// traces 与 logs 经 OTLP/HTTP 批量导出。
+///
+/// endpoint 遵循 OpenTelemetry 规范语义，由导出器自行读取环境变量：
+/// 完整 URL 用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`，
+/// 仅给 host 时用 `OTEL_EXPORTER_OTLP_ENDPOINT`（导出器自动追加 /v1/traces、/v1/logs）。
+pub fn init(config: &Config) -> anyhow::Result<TelemetryGuard> {
+    let filter = EnvFilter::try_new(&config.log_level)
+        .context("解析 RUST_LOG 失败")?
+        .add_directive("hyper=info".parse()?)
+        .add_directive("reqwest=info".parse()?)
+        .add_directive("sqlx=warn".parse()?)
+        .add_directive("rustls=warn".parse()?);
+
+    let registry = tracing_subscriber::registry().with(filter).with(
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_current_span(true)
+            .with_span_list(true),
+    );
+
+    let Some(_endpoint) = &config.otel_endpoint else {
+        registry.init();
+        return Ok(TelemetryGuard {
+            tracer: None,
+            logger: None,
+        });
+    };
+
+    let tracer_provider = SdkTracerProvider::builder()
+        .with_batch_exporter(
+            opentelemetry_otlp::SpanExporter::builder()
+                .with_http()
+                .build()
+                .context("构建 OTLP span 导出器失败")?,
+        )
+        .build();
+    let tracer = tracer_provider.tracer("qc-backend");
+
+    let logger_provider = SdkLoggerProvider::builder()
+        .with_batch_exporter(
+            opentelemetry_otlp::LogExporter::builder()
+                .with_http()
+                .build()
+                .context("构建 OTLP log 导出器失败")?,
+        )
+        .build();
+
+    registry
+        .with(tracing_opentelemetry::layer().with_tracer(tracer))
+        .with(
+            opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(
+                &logger_provider,
+            ),
+        )
+        .init();
+
+    tracing::info!("OTLP 追踪与日志已启用");
+    Ok(TelemetryGuard {
+        tracer: Some(tracer_provider),
+        logger: Some(logger_provider),
+    })
+}

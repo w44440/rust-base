@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: qc
+      POSTGRES_PASSWORD: qc
+      POSTGRES_DB: qc
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qc -d qc"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # 默认不暴露端口；需要外部连接调试时取消注释
+    # ports:
+    #   - "5433:5432"
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://qc:qc@db:5432/qc
+      # Logto OIDC issuer；未配置时受保护接口拒绝所有请求
+      LOGTO_ISSUER: ${LOGTO_ISSUER:-}
+      LOGTO_AUDIENCE: ${LOGTO_AUDIENCE:-}
+      # 可选：OTLP 网关 host（如 http://otel-collector:4318），导出器自动追加
+      # /v1/traces、/v1/logs；完整 URL 用 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / _LOGS_ENDPOINT
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "${APP_PORT:-8081}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pgdata:
