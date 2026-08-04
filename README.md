@@ -64,6 +64,9 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 | `LOGTO_JWKS_URI` | `{issuer}/jwks` | JWKS 端点，可显式覆盖 |
 | `LOGTO_AUDIENCE` | （空） | 期望的 JWT audience；配置了 `LOGTO_ISSUER` 时必填，否则服务启动即报错 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | （空） | OTLP 网关 host（如 `http://collector:4318`），导出器自动追加 `/v1/traces`、`/v1/logs`；完整 URL 用 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`。不设置则仅输出 JSON 日志 |
+| `OTEL_EXPORTER_OTLP_HEADERS` | （空） | OTLP 请求头；OpenObserve Basic 认证使用 URL 编码后的 `authorization=Basic%20<base64(user:password)>` |
+| `OTEL_SERVICE_NAME` | `unknown_service` | 遥测中的服务名，本项目建议设为 `qc-backend` |
+| `OTEL_RESOURCE_ATTRIBUTES` | （空） | 资源属性，本地环境建议设为 `service.namespace=qc,deployment.environment.name=development` |
 | `RUST_LOG` | `info` | 日志级别 |
 
 `LOGTO_ISSUER` 未配置时受保护接口拒绝所有请求（deny-by-default）。
@@ -86,7 +89,7 @@ cargo run         # 启动时自动执行数据库迁移
 
 ## 遥测
 
-日志以结构化 JSON 输出到 stdout；设置 `OTEL_EXPORTER_OTLP_ENDPOINT`（或 per-signal 变量）后，**traces 与 logs 双信号**经 OTLP/HTTP 批量导出：请求级 span 由 `TraceLayer` 产生，span 外日志（启动、警告、错误）通过 logs signal 一并送达。端点语义遵循 OpenTelemetry 规范（见环境变量表），可指向本地 collector 或 Observe 的 OTLP 接入端点。
+日志以结构化 JSON 输出到 stdout；设置 `OTEL_EXPORTER_OTLP_ENDPOINT`（或 per-signal 变量）后，**traces 与 logs 双信号**经 OTLP/HTTP 批量导出：请求级 span 和响应事件默认以 `INFO` 记录，失败事件以 `ERROR` 记录；span 外日志（启动、警告、错误）通过 logs signal 一并送达。进程收到 Ctrl+C 或 SIGTERM 时会先停止接收请求，再冲刷批量遥测数据。端点语义遵循 OpenTelemetry 规范（见环境变量表），可指向本地 collector、OpenObserve 或其他 OTLP/HTTP 接入端点。
 
 ## 架构说明
 

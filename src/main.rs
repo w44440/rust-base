@@ -13,6 +13,8 @@ use sqlx::postgres::PgPoolOptions;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 本地开发自动加载项目根目录的 .env；生产环境仍可直接注入环境变量。
+    dotenvy::dotenv().ok();
     let config = Config::from_env();
     anyhow::ensure!(
         config.logto_issuer.is_empty() || !config.logto_audience.is_empty(),
@@ -51,6 +53,35 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("监听 {addr} 失败"))?;
     tracing::info!(addr, "qc-backend 已启动");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    tracing::info!("qc-backend 已停止");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("安装 Ctrl+C 信号处理器失败");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("安装 SIGTERM 信号处理器失败")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+
+    tracing::info!("收到停止信号，等待请求完成并冲刷遥测数据");
 }

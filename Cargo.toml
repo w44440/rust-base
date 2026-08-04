@@ -7,10 +7,11 @@ edition = "2024"
 anyhow = "1.0.104"
 async-trait = "0.1.91"
 axum = { version = "0.8.9", features = ["multipart"] }
+dotenvy = "0.15.7"
 jsonwebtoken = { version = "11.0.0", features = ["rust_crypto"] }
 opentelemetry = "0.32.0"
 opentelemetry-appender-tracing = "0.32.0"
-opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "logs", "reqwest-rustls"] }
+opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "logs", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.32.1", features = ["trace", "rt-tokio", "logs"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
