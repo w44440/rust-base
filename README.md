@@ -84,12 +84,22 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 本机数据库为 base-postgres 容器（`127.0.0.1:5432`），qc 项目专用库 `qc_go`。连接串见本地 `.env`（不提交到仓库），按需导出：
 
 ```bash
+cp .env.example .env  # 首次配置；填写 Logto 和 RustFS 凭证
 set -a && source .env && set +a   # 读取本地 DATABASE_URL
 cargo test        # 单元 + 集成测试；PgRepo 集成测试未设 DATABASE_URL 时自动跳过
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo run         # 启动时自动执行数据库迁移
 ```
+
+测试环境使用独立数据库和 RustFS bucket。配置 `.env.test` 后显式加载，避免测试清空开发库：
+
+```bash
+set -a && source .env.test && set +a
+cargo test --test pg_repo_test
+```
+
+`.env.test` 不提交仓库；建议使用 `qc_go_test` 数据库、`qc-test` 私有 bucket 和仅允许访问该 bucket 的 RustFS 凭证。
 
 ## 认证
 
