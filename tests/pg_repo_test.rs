@@ -23,6 +23,8 @@ fn file(filename: &str, content: &[u8]) -> TemplateFile {
 
 /// 连接、跑迁移、清空表；无 DATABASE_URL 或连接失败时返回 None（跳过）。
 async fn setup() -> Option<(PgPool, Arc<PgRepo>)> {
+    // 本地测试优先读取专用测试环境；CI 可直接注入 DATABASE_URL。
+    dotenvy::from_filename(".env.test").ok();
     let url = std::env::var("DATABASE_URL").ok()?;
     let pool = PgPoolOptions::new()
         .max_connections(2)
