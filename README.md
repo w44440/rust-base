@@ -44,11 +44,12 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/v1/customers/{customer_id}/templates` | 上传 Excel 原件（multipart 字段 `file`），版本号按客户自动递增，新版本为"待确认" |
+| `POST` | `/api/v1/customers/{customer_id}/templates` | 上传 Excel 原件（multipart 字段 `file`），产品型号与版本号暂为空，状态为"待确认" |
 | `GET` | `/api/v1/customers/{customer_id}/templates` | 该客户模板版本列表（含产品型号、状态） |
 | `GET` | `/api/v1/templates/{id}` | 单版本详情（产品型号、状态），确认阶段查看 |
-| `POST` | `/api/v1/templates/{id}/activate` | 待确认 → 已生效；须已确认产品型号，非待确认返回 409 |
-| `POST` | `/api/v1/templates/{id}/product-model` | 确认阶段设置/修改产品型号，body `{"name": "..."}`，同客户同型号复用记录；已生效版本不可改 |
+| `POST` | `/api/v1/templates/{id}/activate` | 待确认 → 当前生效；须已确认产品型号，同型号旧版本变为已替代 |
+| `POST` | `/api/v1/templates/{id}/product-model` | 确认阶段设置/修改产品型号，body `{"name": "..."}`，确认时按型号分配版本号 |
+| `GET` | `/api/v1/product-models?q=...` | 产品型号列表与搜索 |
 | `GET` | `/api/v1/templates/{id}/file` | 下载 Excel 原件 |
 
 产品型号不单独维护：由大模型从 Excel 中自动提取（见 ticket 03）后，在确认阶段通过 `product-model` 接口查看与修改。

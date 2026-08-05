@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Multipart, Path, State},
+    extract::{Multipart, Path, Query, State},
     http::{
         StatusCode,
         header::{CONTENT_DISPOSITION, CONTENT_TYPE},
@@ -10,6 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 
 use crate::{
     AppState,
@@ -26,6 +27,19 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/file", get(download))
         .route("/{id}/product-model", post(set_product_model))
         .route("/{id}/activate", post(activate))
+}
+
+/// 产品型号列表，可用 `?q=` 按规范化名称搜索。
+pub async fn list_product_models(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::repo::ProductModel>>, ApiError> {
+    Ok(Json(
+        state
+            .repo
+            .list_product_models(query.get("q").map(String::as_str))
+            .await?,
+    ))
 }
 
 /// 单版本详情（含产品型号与状态），供确认阶段查看。

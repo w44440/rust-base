@@ -3,7 +3,9 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-use super::{Customer, ExcelFile, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion};
+use super::{
+    Customer, ExcelFile, ProductModel, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion,
+};
 
 /// 内存实现：供测试注入，行为与 Postgres 实现保持一致。
 #[derive(Default)]
@@ -17,18 +19,33 @@ struct Mem {
     next_model_id: i64,
     next_template_id: i64,
     customers: HashMap<i64, Customer>,
-    product_models: HashMap<i64, (i64, String)>,
+    product_models: HashMap<i64, MemProductModel>,
     templates: HashMap<i64, MemTemplate>,
 }
 
 struct MemTemplate {
     customer_id: i64,
     product_model_id: Option<i64>,
-    version: i32,
+    version: Option<i32>,
     status: TemplateStatus,
     filename: String,
     file: Vec<u8>,
     created_at: i64,
+}
+
+struct MemProductModel {
+    customer_id: i64,
+    name: String,
+    normalized_name: String,
+}
+
+fn normalize_model_name(name: &str) -> Option<(String, String)> {
+    let display = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if display.is_empty() {
+        None
+    } else {
+        Some((display.clone(), display.to_lowercase()))
+    }
 }
 
 impl InMemoryRepo {
@@ -44,13 +61,13 @@ impl InMemoryRepo {
     }
 
     fn to_version(
-        product_models: &HashMap<i64, (i64, String)>,
+        product_models: &HashMap<i64, MemProductModel>,
         id: i64,
         t: &MemTemplate,
     ) -> TemplateVersion {
         let model_name = t
             .product_model_id
-            .and_then(|id| product_models.get(&id).map(|(_, name)| name.clone()));
+            .and_then(|id| product_models.get(&id).map(|model| model.name.clone()));
         TemplateVersion {
             id,
             customer_id: t.customer_id,
@@ -131,7 +148,7 @@ impl Repo for InMemoryRepo {
         let models: Vec<_> = mem
             .product_models
             .iter()
-            .filter(|(_, (cid, _))| *cid == id)
+            .filter(|(_, model)| model.customer_id == id)
             .map(|(mid, _)| *mid)
             .collect();
         for mid in models {
@@ -148,20 +165,12 @@ impl Repo for InMemoryRepo {
     ) -> RepoResult<TemplateVersion> {
         let mut mem = self.lock();
         self.require_customer(&mem, customer_id)?;
-        let version = mem
-            .templates
-            .values()
-            .filter(|t| t.customer_id == customer_id)
-            .map(|t| t.version)
-            .max()
-            .unwrap_or(0)
-            + 1;
         mem.next_template_id += 1;
         let id = mem.next_template_id;
         let template = MemTemplate {
             customer_id,
             product_model_id: None,
-            version,
+            version: None,
             status: TemplateStatus::Pending,
             filename: filename.to_string(),
             file: file.to_vec(),
@@ -173,6 +182,27 @@ impl Repo for InMemoryRepo {
             id,
             mem.templates.get(&id).expect("刚插入"),
         ))
+    }
+
+    async fn list_product_models(&self, search: Option<&str>) -> RepoResult<Vec<ProductModel>> {
+        let mem = self.lock();
+        let search = search.and_then(normalize_model_name).map(|(_, key)| key);
+        let mut out: Vec<_> = mem
+            .product_models
+            .iter()
+            .filter(|(_, model)| {
+                search
+                    .as_ref()
+                    .is_none_or(|query| model.normalized_name.contains(query))
+            })
+            .map(|(id, model)| ProductModel {
+                id: *id,
+                customer_id: model.customer_id,
+                name: model.name.clone(),
+            })
+            .collect();
+        out.sort_by_key(|model| model.id);
+        Ok(out)
     }
 
     async fn list_versions(&self, customer_id: i64) -> RepoResult<Vec<TemplateVersion>> {
@@ -198,33 +228,52 @@ impl Repo for InMemoryRepo {
 
     async fn set_product_model(&self, template_id: i64, name: &str) -> RepoResult<TemplateVersion> {
         let mut mem = self.lock();
-        let name = name.trim().to_string();
-        if name.is_empty() {
+        let Some((name, normalized_name)) = normalize_model_name(name) else {
             return Err(RepoError::conflict("产品型号不能为空"));
-        }
-        let (customer_id, status) = mem
+        };
+        let (customer_id, status, current_model_id, current_version) = mem
             .templates
             .get(&template_id)
-            .map(|t| (t.customer_id, t.status))
+            .map(|t| (t.customer_id, t.status, t.product_model_id, t.version))
             .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
         if status == TemplateStatus::Active {
             return Err(RepoError::conflict(format!(
                 "模板 {template_id} 已生效，产品型号不可再修改"
             )));
         }
-        let key = (customer_id, name);
         let model_id = match mem
             .product_models
             .iter()
-            .find(|(_, (cid, n))| *cid == key.0 && *n == key.1)
+            .find(|(_, model)| model.normalized_name == normalized_name)
         {
-            Some((id, _)) => *id,
+            Some((id, model)) if model.customer_id == customer_id => *id,
+            Some(_) => {
+                return Err(RepoError::conflict("产品型号已属于其他客户"));
+            }
             None => {
                 mem.next_model_id += 1;
                 let mid = mem.next_model_id;
-                mem.product_models.insert(mid, key);
+                mem.product_models.insert(
+                    mid,
+                    MemProductModel {
+                        customer_id,
+                        name,
+                        normalized_name,
+                    },
+                );
                 mid
             }
+        };
+        let version = if current_model_id == Some(model_id) {
+            current_version
+        } else {
+            mem.templates
+                .values()
+                .filter(|t| t.product_model_id == Some(model_id))
+                .filter_map(|t| t.version)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
         };
         {
             let template = mem
@@ -232,6 +281,7 @@ impl Repo for InMemoryRepo {
                 .get_mut(&template_id)
                 .expect("刚检查过模板存在");
             template.product_model_id = Some(model_id);
+            template.version = version;
         }
         Ok(Self::to_version(
             &mem.product_models,
@@ -255,6 +305,12 @@ impl Repo for InMemoryRepo {
             return Err(RepoError::conflict(format!(
                 "模板 {template_id} 尚未确认产品型号，不能生效"
             )));
+        }
+        let model_id = template.product_model_id.expect("刚检查过型号");
+        for other in mem.templates.values_mut() {
+            if other.product_model_id == Some(model_id) && other.status == TemplateStatus::Active {
+                other.status = TemplateStatus::Superseded;
+            }
         }
         {
             let template = mem

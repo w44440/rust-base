@@ -76,7 +76,7 @@ async fn upload_increments_version_and_stays_pending() {
         .upload_template(customer.id, "v1.xlsx", b"content-1")
         .await
         .expect("上传 v1");
-    assert_eq!(v1.version, 1);
+    assert!(v1.version.is_none());
     assert_eq!(v1.status, TemplateStatus::Pending);
     assert!(v1.product_model.is_none());
 
@@ -84,12 +84,11 @@ async fn upload_increments_version_and_stays_pending() {
         .upload_template(customer.id, "v2.xlsx", b"content-2")
         .await
         .expect("上传 v2");
-    assert_eq!(v2.version, 2);
+    assert!(v2.version.is_none());
     assert_eq!(v2.status, TemplateStatus::Pending);
 
     let list = repo.list_versions(customer.id).await.expect("列表");
-    let versions: Vec<i32> = list.iter().map(|v| v.version).collect();
-    assert_eq!(versions, vec![1, 2]);
+    assert!(list.iter().all(|v| v.version.is_none()));
 
     assert!(
         matches!(

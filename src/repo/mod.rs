@@ -17,6 +17,7 @@ pub use postgres::PgRepo;
 pub enum TemplateStatus {
     Pending,
     Active,
+    Superseded,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -38,10 +39,17 @@ pub struct TemplateVersion {
     pub id: i64,
     pub customer_id: i64,
     pub product_model: Option<String>,
-    pub version: i32,
+    pub version: Option<i32>,
     pub status: TemplateStatus,
     pub filename: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProductModel {
+    pub id: i64,
+    pub customer_id: i64,
+    pub name: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -76,7 +84,7 @@ pub trait Repo: Send + Sync {
 
     async fn delete_customer(&self, id: i64) -> RepoResult<()>;
 
-    /// 上传报告模板的 Excel 原件：版本号 = 该客户已有最大版本 + 1，状态为待确认。
+    /// 上传报告模板的 Excel 原件：产品型号和正式版本号均暂未确认。
     async fn upload_template(
         &self,
         customer_id: i64,
@@ -86,9 +94,11 @@ pub trait Repo: Send + Sync {
 
     async fn list_versions(&self, customer_id: i64) -> RepoResult<Vec<TemplateVersion>>;
 
+    async fn list_product_models(&self, search: Option<&str>) -> RepoResult<Vec<ProductModel>>;
+
     async fn get_template(&self, id: i64) -> RepoResult<Option<TemplateVersion>>;
 
-    /// 确认阶段设置/修改版本的产品型号：按 (客户, 型号名) 复用记录；
+    /// 确认阶段设置/修改版本的产品型号：按全局规范化名称复用记录；
     /// 已生效版本不可再改（版本内容锁定）。
     async fn set_product_model(&self, template_id: i64, name: &str) -> RepoResult<TemplateVersion>;
 

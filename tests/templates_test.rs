@@ -42,7 +42,7 @@ async fn upload_requires_auth() {
 }
 
 #[tokio::test]
-async fn upload_creates_pending_version_1() {
+async fn upload_creates_pending_without_confirmed_version() {
     let (router, key) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
@@ -55,7 +55,7 @@ async fn upload_creates_pending_version_1() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(body["version"], 1);
+    assert!(body["version"].is_null());
     assert_eq!(body["status"], "pending");
     assert_eq!(body["filename"], "模板.xlsx");
     assert!(body["product_model"].is_null());
@@ -64,7 +64,7 @@ async fn upload_creates_pending_version_1() {
 }
 
 #[tokio::test]
-async fn upload_increments_version_per_customer() {
+async fn upload_does_not_assign_version_before_product_model_confirmation() {
     let (router, key) = app();
     let customer_a = create_customer(&router, &key, "客户A").await;
     let customer_b = create_customer(&router, &key, "客户B").await;
@@ -80,7 +80,7 @@ async fn upload_increments_version_per_customer() {
         EXCEL,
     )
     .await;
-    assert_eq!(v1["version"], 1);
+    assert!(v1["version"].is_null());
     let (_, v2) = send_upload(
         router.clone(),
         &path_a,
@@ -89,7 +89,7 @@ async fn upload_increments_version_per_customer() {
         EXCEL,
     )
     .await;
-    assert_eq!(v2["version"], 2);
+    assert!(v2["version"].is_null());
     let (_, v1b) = send_upload(
         router,
         &path_b,
@@ -98,7 +98,7 @@ async fn upload_increments_version_per_customer() {
         EXCEL,
     )
     .await;
-    assert_eq!(v1b["version"], 1);
+    assert!(v1b["version"].is_null());
 }
 
 #[tokio::test]
@@ -183,7 +183,7 @@ async fn list_versions_shows_all_versions_ascending() {
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
-    send_upload(
+    let (_, first) = send_upload(
         router.clone(),
         &path,
         Some(format!("Bearer {t}")),
@@ -191,12 +191,30 @@ async fn list_versions_shows_all_versions_ascending() {
         EXCEL,
     )
     .await;
-    send_upload(
+    let first_id = first["id"].as_i64().unwrap();
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{first_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号A"})),
+    )
+    .await;
+    let (_, second) = send_upload(
         router.clone(),
         &path,
         Some(format!("Bearer {t}")),
         "v2.xlsx",
         EXCEL,
+    )
+    .await;
+    let second_id = second["id"].as_i64().unwrap();
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{second_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号A"})),
     )
     .await;
 
@@ -295,6 +313,119 @@ async fn set_product_model_reuses_record_for_same_customer_and_model() {
     assert_eq!(list.as_array().unwrap().len(), 2);
     assert_eq!(list[0]["product_model"], "型号X-100");
     assert_eq!(list[1]["product_model"], "型号X-100");
+}
+
+#[tokio::test]
+async fn product_model_is_global_and_normalized() {
+    let (router, key) = app();
+    let customer_a = create_customer(&router, &key, "客户A").await;
+    let customer_b = create_customer(&router, &key, "客户B").await;
+    let t = token(&key, &[]);
+    let (_, first) = send_upload(
+        router.clone(),
+        &format!("/api/v1/customers/{customer_a}/templates"),
+        Some(format!("Bearer {t}")),
+        "a.xlsx",
+        EXCEL,
+    )
+    .await;
+    let (_, model) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{}/product-model", first["id"]),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "  Model   X-100  "})),
+    )
+    .await;
+    assert_eq!(model["product_model"], "Model X-100");
+
+    let (_, second) = send_upload(
+        router.clone(),
+        &format!("/api/v1/customers/{customer_b}/templates"),
+        Some(format!("Bearer {t}")),
+        "b.xlsx",
+        EXCEL,
+    )
+    .await;
+    let (status, _) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{}/product-model", second["id"]),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "model x-100"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn activating_new_model_version_supersedes_old_one() {
+    let (router, key) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+    let (_, first) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v1.xlsx",
+        EXCEL,
+    )
+    .await;
+    let first_id = first["id"].as_i64().unwrap();
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{first_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号X"})),
+    )
+    .await;
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{first_id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+
+    let (_, second) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v2.xlsx",
+        EXCEL,
+    )
+    .await;
+    let second_id = second["id"].as_i64().unwrap();
+    let (_, confirmed) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{second_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号X"})),
+    )
+    .await;
+    assert_eq!(confirmed["version"], 2);
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{second_id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+
+    let (_, old) = send_json(
+        router,
+        "GET",
+        &format!("/api/v1/templates/{first_id}"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+    assert_eq!(old["status"], "superseded");
 }
 
 #[tokio::test]

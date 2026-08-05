@@ -1,6 +1,8 @@
 use sqlx::{PgPool, Row};
 
-use super::{Customer, ExcelFile, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion};
+use super::{
+    Customer, ExcelFile, ProductModel, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion,
+};
 
 /// Postgres 持久化实现。
 pub struct PgRepo {
@@ -16,6 +18,11 @@ impl From<sqlx::Error> for RepoError {
 impl PgRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    fn normalize_model_name(name: &str) -> Option<(String, String)> {
+        let display = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!display.is_empty()).then(|| (display.clone(), display.to_lowercase()))
     }
 
     fn row_to_customer(row: &sqlx::postgres::PgRow) -> Customer {
@@ -123,19 +130,12 @@ impl Repo for PgRepo {
         filename: &str,
         file: &[u8],
     ) -> RepoResult<TemplateVersion> {
-        let version = sqlx::query_scalar::<_, i32>(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM report_templates WHERE customer_id = $1",
-        )
-        .bind(customer_id)
-        .fetch_one(&self.pool)
-        .await?;
         let id = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO report_templates (customer_id, version, status, filename, file)
-             VALUES ($1, $2, 'pending', $3, $4)
+            "INSERT INTO report_templates (customer_id, status, filename, file)
+             VALUES ($1, 'pending', $2, $3)
              RETURNING id",
         )
         .bind(customer_id)
-        .bind(version)
         .bind(filename)
         .bind(file)
         .fetch_one(&self.pool)
@@ -166,6 +166,28 @@ impl Repo for PgRepo {
         Ok(rows.iter().map(Self::row_to_template).collect())
     }
 
+    async fn list_product_models(&self, search: Option<&str>) -> RepoResult<Vec<ProductModel>> {
+        let search = search
+            .and_then(Self::normalize_model_name)
+            .map(|(_, key)| key);
+        let rows = sqlx::query(
+            "SELECT id, customer_id, name FROM product_models
+             WHERE ($1::text IS NULL OR normalized_name LIKE '%' || $1 || '%')
+             ORDER BY id",
+        )
+        .bind(search)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| ProductModel {
+                id: row.get("id"),
+                customer_id: row.get("customer_id"),
+                name: row.get("name"),
+            })
+            .collect())
+    }
+
     async fn get_template(&self, id: i64) -> RepoResult<Option<TemplateVersion>> {
         let row = sqlx::query(
             "SELECT
@@ -182,33 +204,71 @@ impl Repo for PgRepo {
     }
 
     async fn set_product_model(&self, template_id: i64, name: &str) -> RepoResult<TemplateVersion> {
-        let name = name.trim();
-        if name.is_empty() {
+        let Some((name, normalized_name)) = Self::normalize_model_name(name) else {
             return Err(RepoError::conflict("产品型号不能为空"));
-        }
-        let template = self
-            .get_template(template_id)
-            .await?
-            .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
-        if template.status == TemplateStatus::Active {
+        };
+        let mut tx = self.pool.begin().await?;
+        let template = sqlx::query(
+            "SELECT customer_id, product_model_id, version, status
+             FROM report_templates WHERE id = $1 FOR UPDATE",
+        )
+        .bind(template_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
+        let customer_id: i64 = template.get("customer_id");
+        let current_model_id: Option<i64> = template.get("product_model_id");
+        let current_version: Option<i32> = template.get("version");
+        let status: TemplateStatus = template.get("status");
+        if status != TemplateStatus::Pending {
             return Err(RepoError::conflict(format!(
-                "模板 {template_id} 已生效，产品型号不可再修改"
+                "模板 {template_id} 不是待确认状态"
             )));
         }
-        let model_id = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO product_models (customer_id, name) VALUES ($1, $2)
-             ON CONFLICT (customer_id, name) DO UPDATE SET name = EXCLUDED.name
-             RETURNING id",
+        sqlx::query(
+            "INSERT INTO product_models (customer_id, name, normalized_name)
+             VALUES ($1, $2, $3) ON CONFLICT (normalized_name) DO NOTHING",
         )
-        .bind(template.customer_id)
-        .bind(name)
-        .fetch_one(&self.pool)
+        .bind(customer_id)
+        .bind(&name)
+        .bind(&normalized_name)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| map_db_error(e, "产品型号已存在".to_string()))?;
+        let model = sqlx::query(
+            "SELECT id, customer_id FROM product_models
+             WHERE normalized_name = $1 FOR UPDATE",
+        )
+        .bind(&normalized_name)
+        .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("UPDATE report_templates SET product_model_id = $1 WHERE id = $2")
-            .bind(model_id)
-            .bind(template_id)
-            .execute(&self.pool)
-            .await?;
+        let model_id: i64 = model.get("id");
+        let model_customer_id: i64 = model.get("customer_id");
+        if model_customer_id != customer_id {
+            return Err(RepoError::conflict("产品型号已属于其他客户"));
+        }
+        let version = if current_model_id == Some(model_id) {
+            current_version
+        } else {
+            Some(
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT COALESCE(MAX(version), 0) + 1
+                     FROM report_templates WHERE product_model_id = $1",
+                )
+                .bind(model_id)
+                .fetch_one(&mut *tx)
+                .await?,
+            )
+        };
+        sqlx::query(
+            "UPDATE report_templates SET product_model_id = $1, version = $2 WHERE id = $3",
+        )
+        .bind(model_id)
+        .bind(version)
+        .bind(template_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(self.get_template(template_id).await?.expect("刚更新过"))
     }
 
@@ -216,27 +276,33 @@ impl Repo for PgRepo {
         let existing = self.get_template(template_id).await?;
         match existing {
             None => Err(RepoError::not_found(format!("模板 {template_id}"))),
-            Some(t) if t.status == TemplateStatus::Active => Err(RepoError::conflict(format!(
-                "模板 {template_id} 已是已生效状态"
+            Some(t) if t.status != TemplateStatus::Pending => Err(RepoError::conflict(format!(
+                "模板 {template_id} 不是待确认状态"
             ))),
             Some(t) if t.product_model.is_none() => Err(RepoError::conflict(format!(
                 "模板 {template_id} 尚未确认产品型号，不能生效"
             ))),
             Some(_) => {
-                // 条件更新原子生效，并发请求只有一个成功
-                let updated = sqlx::query(
-                    "UPDATE report_templates SET status = 'active'
-                     WHERE id = $1 AND status = 'pending'",
+                let mut tx = self.pool.begin().await?;
+                let model_id: i64 = sqlx::query_scalar(
+                    "SELECT product_model_id FROM report_templates
+                     WHERE id = $1 AND status = 'pending' FOR UPDATE",
                 )
                 .bind(template_id)
-                .execute(&self.pool)
-                .await?
-                .rows_affected();
-                if updated == 0 {
-                    return Err(RepoError::conflict(format!(
-                        "模板 {template_id} 不是待确认状态"
-                    )));
-                }
+                .fetch_one(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE report_templates SET status = 'superseded'
+                     WHERE product_model_id = $1 AND status = 'active'",
+                )
+                .bind(model_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE report_templates SET status = 'active' WHERE id = $1")
+                    .bind(template_id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
                 Ok(self.get_template(template_id).await?.expect("刚更新过"))
             }
         }
