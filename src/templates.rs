@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::{
     AppState,
     api::ApiError,
-    repo::{RepoError, TemplateFile, TemplateVersion},
+    repo::{DetectionItem, DetectionItemInput, RepoError, TemplateFile, TemplateVersion},
     storage::{PREFIX_TEMPLATES, now_secs, sha256_hex},
 };
 
@@ -25,6 +25,11 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/file", get(download))
         .route("/{id}/product-model", post(set_product_model))
         .route("/{id}/activate", post(activate))
+        .route("/{id}/items", get(list_items).post(create_item))
+        .route(
+            "/{id}/items/{item_id}",
+            axum::routing::put(update_item).delete(delete_item),
+        )
 }
 
 /// 产品型号列表，可用 `?q=` 按规范化名称搜索。
@@ -83,12 +88,27 @@ pub(crate) async fn upload(
         if field.name() == Some("file") {
             filename = field.file_name().map(str::to_string);
             media_type = field.content_type().map(str::to_string);
-            file = Some(
-                field
-                    .bytes()
-                    .await
-                    .map_err(|e| ApiError::bad_request(e.to_string()))?,
-            );
+            if !filename
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .ends_with(".xlsx")
+            {
+                return Err(ApiError::bad_request("仅接受 .xlsx 文件"));
+            }
+            let mut data = Vec::new();
+            let mut field = field;
+            while let Some(chunk) = field
+                .chunk()
+                .await
+                .map_err(|e| ApiError::bad_request(e.to_string()))?
+            {
+                if data.len() + chunk.len() > 20 * 1024 * 1024 {
+                    return Err(ApiError::bad_request("模板文件不能超过 20 MB"));
+                }
+                data.extend_from_slice(&chunk);
+            }
+            file = Some(Bytes::from(data));
         }
     }
     let (Some(filename), Some(file)) = (filename, file) else {
@@ -205,4 +225,42 @@ pub(crate) async fn activate(
     Path(id): Path<i64>,
 ) -> Result<Json<TemplateVersion>, ApiError> {
     Ok(Json(state.repo.activate(id).await?))
+}
+
+#[utoipa::path(get, path = "/api/v1/templates/{id}/items", tag = "模板检测项", params(("id" = i64, Path)), responses((status = 200, body = [DetectionItem])))]
+pub(crate) async fn list_items(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<DetectionItem>>, ApiError> {
+    Ok(Json(state.repo.list_items(id).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/templates/{id}/items", tag = "模板检测项", params(("id" = i64, Path)), request_body = DetectionItemInput, responses((status = 201, body = DetectionItem), (status = 409, body = crate::openapi::ApiErrorResponse)))]
+pub(crate) async fn create_item(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(item): Json<DetectionItemInput>,
+) -> Result<(StatusCode, Json<DetectionItem>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_item(id, &item).await?),
+    ))
+}
+
+#[utoipa::path(put, path = "/api/v1/templates/{id}/items/{item_id}", tag = "模板检测项", params(("id" = i64, Path), ("item_id" = i64, Path)), request_body = DetectionItemInput, responses((status = 200, body = DetectionItem), (status = 409, body = crate::openapi::ApiErrorResponse)))]
+pub(crate) async fn update_item(
+    State(state): State<AppState>,
+    Path((_id, item_id)): Path<(i64, i64)>,
+    Json(item): Json<DetectionItemInput>,
+) -> Result<Json<DetectionItem>, ApiError> {
+    Ok(Json(state.repo.update_item(item_id, &item).await?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/templates/{id}/items/{item_id}", tag = "模板检测项", params(("id" = i64, Path), ("item_id" = i64, Path)), responses((status = 204)))]
+pub(crate) async fn delete_item(
+    State(state): State<AppState>,
+    Path((_id, item_id)): Path<(i64, i64)>,
+) -> Result<StatusCode, ApiError> {
+    state.repo.delete_item(item_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -15,6 +15,8 @@ use utoipa::{Modify, OpenApi};
         crate::templates::upload, crate::templates::list,
         crate::templates::get_one, crate::templates::download,
         crate::templates::set_product_model, crate::templates::activate,
+        crate::templates::list_items, crate::templates::create_item,
+        crate::templates::update_item, crate::templates::delete_item,
         crate::templates::list_product_models,
         crate::app::healthz, crate::app::whoami
     ),
@@ -23,6 +25,7 @@ use utoipa::{Modify, OpenApi};
         crate::repo::TemplateVersion, crate::repo::TemplateStatus,
         crate::customers::CustomerPayload, crate::templates::ProductModelPayload,
         crate::templates::DownloadUrl,
+        crate::repo::DetectionItem, crate::repo::DetectionItemInput, crate::repo::ItemType,
         UploadTemplateRequest, ApiErrorResponse, HealthResponse, WhoAmIResponse
     )),
     modifiers(&SecurityAddon)

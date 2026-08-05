@@ -178,12 +178,11 @@ impl JobQueue for PgJobQueue {
         sqlx::query(
             "UPDATE jobs
              SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
-                 run_at = CASE WHEN attempts >= max_attempts THEN run_at ELSE $1 + $2 END,
+                 run_at = CASE WHEN attempts >= max_attempts THEN run_at ELSE $1 + LEAST(POWER(2, attempts), 300)::bigint END,
                  lease_owner = NULL, lease_until = NULL, last_error = $3, updated_at = $1
              WHERE id = $4 AND status = 'processing'",
         )
         .bind(now_secs())
-        .bind(retry_delay(0))
         .bind(error)
         .bind(job_id)
         .execute(&self.pool)

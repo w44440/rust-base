@@ -4,8 +4,8 @@ use std::{
 };
 
 use super::{
-    Customer, ProductModel, Repo, RepoError, RepoResult, TemplateFile, TemplateStatus,
-    TemplateVersion,
+    Customer, DetectionItem, DetectionItemInput, ProductModel, Repo, RepoError, RepoResult,
+    TemplateFile, TemplateStatus, TemplateVersion, validate_item,
 };
 
 /// 内存实现：供测试注入，行为与 Postgres 实现保持一致。
@@ -19,6 +19,7 @@ struct Mem {
     next_customer_id: i64,
     next_model_id: i64,
     next_template_id: i64,
+    next_item_id: i64,
     customers: HashMap<i64, Customer>,
     product_models: HashMap<i64, MemProductModel>,
     templates: HashMap<i64, MemTemplate>,
@@ -31,6 +32,7 @@ struct MemTemplate {
     status: TemplateStatus,
     file: TemplateFile,
     created_at: i64,
+    items: HashMap<i64, DetectionItem>,
 }
 
 struct MemProductModel {
@@ -180,6 +182,7 @@ impl Repo for InMemoryRepo {
             status: TemplateStatus::Pending,
             file: file.clone(),
             created_at: self.now(),
+            items: HashMap::new(),
         };
         mem.templates.insert(id, template);
         Ok(Self::to_version(
@@ -334,5 +337,107 @@ impl Repo for InMemoryRepo {
     async fn template_file(&self, id: i64) -> RepoResult<Option<TemplateFile>> {
         let mem = self.lock();
         Ok(mem.templates.get(&id).map(|t| t.file.clone()))
+    }
+
+    async fn list_items(&self, template_id: i64) -> RepoResult<Vec<DetectionItem>> {
+        let mem = self.lock();
+        let t = mem
+            .templates
+            .get(&template_id)
+            .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
+        let mut out: Vec<_> = t.items.values().cloned().collect();
+        out.sort_by_key(|i| i.id);
+        Ok(out)
+    }
+
+    async fn create_item(
+        &self,
+        template_id: i64,
+        item: &DetectionItemInput,
+    ) -> RepoResult<DetectionItem> {
+        validate_item(item)?;
+        let mut mem = self.lock();
+        let next_id = mem.next_item_id + 1;
+        mem.next_item_id = next_id;
+        let t = mem
+            .templates
+            .get_mut(&template_id)
+            .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
+        if t.status == TemplateStatus::Superseded {
+            return Err(RepoError::conflict("已替代的模板不可编辑"));
+        }
+        if t.items
+            .values()
+            .any(|i| i.sheet_name == item.sheet_name && i.cell_reference == item.cell_reference)
+        {
+            return Err(RepoError::conflict("目标单元格已被其他检测项使用"));
+        }
+        let value = DetectionItem {
+            id: next_id,
+            template_id,
+            name: item.name.trim().to_string(),
+            unit: item.unit.clone(),
+            measuring_tool: item.measuring_tool.clone(),
+            value_type: item.value_type,
+            lower_bound: item.lower_bound.clone(),
+            upper_bound: item.upper_bound.clone(),
+            standard_text: item.standard_text.clone(),
+            sheet_name: item.sheet_name.trim().to_string(),
+            cell_reference: item.cell_reference.trim().to_string(),
+        };
+        t.items.insert(value.id, value.clone());
+        Ok(value)
+    }
+
+    async fn update_item(&self, id: i64, item: &DetectionItemInput) -> RepoResult<DetectionItem> {
+        validate_item(item)?;
+        let mut mem = self.lock();
+        let (template_id, status) = mem
+            .templates
+            .values()
+            .find_map(|t| t.items.get(&id).map(|i| (i.template_id, t.status)))
+            .ok_or_else(|| RepoError::not_found(format!("检测项 {id}")))?;
+        if status == TemplateStatus::Superseded {
+            return Err(RepoError::conflict("已替代的模板不可编辑"));
+        }
+        let t = mem.templates.get_mut(&template_id).unwrap();
+        if t.items.values().any(|i| {
+            i.id != id && i.sheet_name == item.sheet_name && i.cell_reference == item.cell_reference
+        }) {
+            return Err(RepoError::conflict("目标单元格已被其他检测项使用"));
+        }
+        let value = DetectionItem {
+            id,
+            template_id,
+            name: item.name.trim().to_string(),
+            unit: item.unit.clone(),
+            measuring_tool: item.measuring_tool.clone(),
+            value_type: item.value_type,
+            lower_bound: item.lower_bound.clone(),
+            upper_bound: item.upper_bound.clone(),
+            standard_text: item.standard_text.clone(),
+            sheet_name: item.sheet_name.trim().to_string(),
+            cell_reference: item.cell_reference.trim().to_string(),
+        };
+        t.items.insert(id, value.clone());
+        Ok(value)
+    }
+
+    async fn delete_item(&self, id: i64) -> RepoResult<()> {
+        let mut mem = self.lock();
+        let (template_id, status) = mem
+            .templates
+            .values()
+            .find_map(|t| t.items.get(&id).map(|i| (i.template_id, t.status)))
+            .ok_or_else(|| RepoError::not_found(format!("检测项 {id}")))?;
+        if status == TemplateStatus::Superseded {
+            return Err(RepoError::conflict("已替代的模板不可编辑"));
+        }
+        mem.templates
+            .get_mut(&template_id)
+            .unwrap()
+            .items
+            .remove(&id);
+        Ok(())
     }
 }

@@ -9,6 +9,7 @@ pub mod openapi;
 pub mod repo;
 pub mod storage;
 pub mod telemetry;
+pub mod template_parser;
 pub mod templates;
 
 pub use app::{AppState, build_router};

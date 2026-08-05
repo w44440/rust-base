@@ -1,9 +1,23 @@
 use sqlx::{PgPool, Row};
 
 use super::{
-    Customer, ProductModel, Repo, RepoError, RepoResult, TemplateFile, TemplateStatus,
-    TemplateVersion,
+    Customer, DetectionItem, DetectionItemInput, ItemType, ProductModel, Repo, RepoError,
+    RepoResult, TemplateFile, TemplateStatus, TemplateVersion, validate_item,
 };
+
+fn item_type_name(value: ItemType) -> &'static str {
+    match value {
+        ItemType::Automatic => "automatic",
+        ItemType::RecordOnly => "record_only",
+    }
+}
+
+fn parse_item_type(value: String) -> ItemType {
+    match value.as_str() {
+        "automatic" => ItemType::Automatic,
+        _ => ItemType::RecordOnly,
+    }
+}
 
 /// Postgres 持久化实现。
 pub struct PgRepo {
@@ -348,5 +362,78 @@ impl Repo for PgRepo {
                 })
         })
         .transpose()
+    }
+
+    async fn list_items(&self, template_id: i64) -> RepoResult<Vec<DetectionItem>> {
+        let rows = sqlx::query("SELECT id, template_id, name, unit, measuring_tool, value_type, lower_bound, upper_bound, standard_text, sheet_name, cell_reference FROM template_items WHERE template_id = $1 ORDER BY id")
+            .bind(template_id).fetch_all(&self.pool).await?;
+        Ok(rows
+            .iter()
+            .map(|r| DetectionItem {
+                id: r.get("id"),
+                template_id: r.get("template_id"),
+                name: r.get("name"),
+                unit: r.get("unit"),
+                measuring_tool: r.get("measuring_tool"),
+                value_type: parse_item_type(r.get("value_type")),
+                lower_bound: r.get("lower_bound"),
+                upper_bound: r.get("upper_bound"),
+                standard_text: r.get("standard_text"),
+                sheet_name: r.get("sheet_name"),
+                cell_reference: r.get("cell_reference"),
+            })
+            .collect())
+    }
+
+    async fn create_item(
+        &self,
+        template_id: i64,
+        item: &DetectionItemInput,
+    ) -> RepoResult<DetectionItem> {
+        validate_item(item)?;
+        let row = sqlx::query("INSERT INTO template_items (template_id, name, unit, measuring_tool, value_type, lower_bound, upper_bound, standard_text, sheet_name, cell_reference) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS (SELECT 1 FROM report_templates WHERE id=$1 AND status IN ('pending','active')) RETURNING id, template_id, name, unit, measuring_tool, value_type, lower_bound, upper_bound, standard_text, sheet_name, cell_reference")
+            .bind(template_id).bind(&item.name).bind(&item.unit).bind(&item.measuring_tool).bind(item_type_name(item.value_type)).bind(&item.lower_bound).bind(&item.upper_bound).bind(&item.standard_text).bind(&item.sheet_name).bind(&item.cell_reference).fetch_optional(&self.pool).await
+            .map_err(|e| map_db_error(e, "目标单元格已被其他检测项使用".to_string()))?.ok_or_else(|| RepoError::conflict("模板不存在或已锁定"))?;
+        Ok(DetectionItem {
+            id: row.get("id"),
+            template_id: row.get("template_id"),
+            name: row.get("name"),
+            unit: row.get("unit"),
+            measuring_tool: row.get("measuring_tool"),
+            value_type: parse_item_type(row.get("value_type")),
+            lower_bound: row.get("lower_bound"),
+            upper_bound: row.get("upper_bound"),
+            standard_text: row.get("standard_text"),
+            sheet_name: row.get("sheet_name"),
+            cell_reference: row.get("cell_reference"),
+        })
+    }
+
+    async fn update_item(&self, id: i64, item: &DetectionItemInput) -> RepoResult<DetectionItem> {
+        validate_item(item)?;
+        let row = sqlx::query("UPDATE template_items i SET name=$1,unit=$2,measuring_tool=$3,value_type=$4,lower_bound=$5,upper_bound=$6,standard_text=$7,sheet_name=$8,cell_reference=$9 FROM report_templates t WHERE i.id=$10 AND i.template_id=t.id AND t.status IN ('pending','active') RETURNING i.id,i.template_id,i.name,i.unit,i.measuring_tool,i.value_type,i.lower_bound,i.upper_bound,i.standard_text,i.sheet_name,i.cell_reference")
+            .bind(&item.name).bind(&item.unit).bind(&item.measuring_tool).bind(item_type_name(item.value_type)).bind(&item.lower_bound).bind(&item.upper_bound).bind(&item.standard_text).bind(&item.sheet_name).bind(&item.cell_reference).bind(id).fetch_optional(&self.pool).await
+            .map_err(|e| map_db_error(e, "目标单元格已被其他检测项使用".to_string()))?.ok_or_else(|| RepoError::not_found(format!("检测项 {id}")))?;
+        Ok(DetectionItem {
+            id: row.get("id"),
+            template_id: row.get("template_id"),
+            name: row.get("name"),
+            unit: row.get("unit"),
+            measuring_tool: row.get("measuring_tool"),
+            value_type: parse_item_type(row.get("value_type")),
+            lower_bound: row.get("lower_bound"),
+            upper_bound: row.get("upper_bound"),
+            standard_text: row.get("standard_text"),
+            sheet_name: row.get("sheet_name"),
+            cell_reference: row.get("cell_reference"),
+        })
+    }
+
+    async fn delete_item(&self, id: i64) -> RepoResult<()> {
+        let result = sqlx::query("DELETE FROM template_items i USING report_templates t WHERE i.id=$1 AND i.template_id=t.id AND t.status IN ('pending','active')").bind(id).execute(&self.pool).await?;
+        if result.rows_affected() == 0 {
+            return Err(RepoError::not_found(format!("检测项 {id}")));
+        }
+        Ok(())
     }
 }
