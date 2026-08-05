@@ -2,23 +2,21 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Multipart, Path, Query, State},
-    http::{
-        StatusCode,
-        header::{CONTENT_DISPOSITION, CONTENT_TYPE},
-    },
-    response::{IntoResponse, Response},
+    http::StatusCode,
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::{
     AppState,
     api::ApiError,
-    repo::{RepoError, TemplateVersion},
+    repo::{RepoError, TemplateFile, TemplateVersion},
+    storage::{PREFIX_TEMPLATES, now_secs, sha256_hex},
 };
 
-const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub(crate) const XLSX_MIME: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /// 模板版本级操作路由，挂在 `/api/v1/templates/{id}/...`。
 pub fn router() -> Router<AppState> {
@@ -30,6 +28,11 @@ pub fn router() -> Router<AppState> {
 }
 
 /// 产品型号列表，可用 `?q=` 按规范化名称搜索。
+#[utoipa::path(
+    get, path = "/api/v1/product-models", tag = "产品型号",
+    params(("q" = Option<String>, Query, description = "按规范化名称搜索")),
+    responses((status = 200, body = [crate::repo::ProductModel]))
+)]
 pub async fn list_product_models(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -43,7 +46,12 @@ pub async fn list_product_models(
 }
 
 /// 单版本详情（含产品型号与状态），供确认阶段查看。
-async fn get_one(
+#[utoipa::path(
+    get, path = "/api/v1/templates/{id}", tag = "报告模板",
+    params(("id" = i64, Path, description = "模板 ID")),
+    responses((status = 200, body = TemplateVersion), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn get_one(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<TemplateVersion>, ApiError> {
@@ -53,12 +61,19 @@ async fn get_one(
 }
 
 /// 上传接口挂在客户路由下，需要 multipart 的 `file` 字段。
-pub async fn upload(
+#[utoipa::path(
+    post, path = "/api/v1/customers/{customer_id}/templates", tag = "报告模板",
+    params(("customer_id" = i64, Path, description = "客户 ID")),
+    request_body(content = crate::openapi::UploadTemplateRequest, content_type = "multipart/form-data"),
+    responses((status = 201, body = TemplateVersion), (status = 400, body = crate::openapi::ApiErrorResponse), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn upload(
     State(state): State<AppState>,
     Path(customer_id): Path<i64>,
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<TemplateVersion>), ApiError> {
     let mut filename = None;
+    let mut media_type = None;
     let mut file: Option<Bytes> = None;
     while let Some(field) = multipart
         .next_field()
@@ -67,6 +82,7 @@ pub async fn upload(
     {
         if field.name() == Some("file") {
             filename = field.file_name().map(str::to_string);
+            media_type = field.content_type().map(str::to_string);
             file = Some(
                 field
                     .bytes()
@@ -78,50 +94,99 @@ pub async fn upload(
     let (Some(filename), Some(file)) = (filename, file) else {
         return Err(ApiError::bad_request("缺少 file 字段"));
     };
-    let template = state
-        .repo
-        .upload_template(customer_id, &filename, &file)
-        .await?;
-    Ok((StatusCode::CREATED, Json(template)))
+    let media_type = media_type
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| XLSX_MIME.to_string());
+    // 先写对象存储再登记元数据；登记失败时尽力清理，避免引用不存在的对象。
+    let object_key = format!("{PREFIX_TEMPLATES}{}", uuid::Uuid::new_v4());
+    state
+        .storage
+        .put(&object_key, &file, &media_type)
+        .await
+        .map_err(ApiError::internal)?;
+    let meta = TemplateFile {
+        checksum_sha256: sha256_hex(&file),
+        size_bytes: file.len() as i64,
+        filename,
+        media_type,
+        object_key,
+    };
+    match state.repo.upload_template(customer_id, &meta).await {
+        Ok(template) => Ok((StatusCode::CREATED, Json(template))),
+        Err(e) => {
+            if let Err(cleanup) = state.storage.delete(&meta.object_key).await {
+                tracing::warn!(error = %cleanup, key = %meta.object_key, "清理孤儿模板对象失败");
+            }
+            Err(e.into())
+        }
+    }
 }
 
 /// 该客户模板版本列表。
-pub async fn list(
+#[utoipa::path(
+    get, path = "/api/v1/customers/{customer_id}/templates", tag = "报告模板",
+    params(("customer_id" = i64, Path, description = "客户 ID")),
+    responses((status = 200, body = [TemplateVersion]), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn list(
     State(state): State<AppState>,
     Path(customer_id): Path<i64>,
 ) -> Result<Json<Vec<TemplateVersion>>, ApiError> {
     Ok(Json(state.repo.list_versions(customer_id).await?))
 }
 
-/// 下载 Excel 原件：原文返回，文件名保持上传时的名字。
-async fn download(
-    State(state): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Response, ApiError> {
-    let excel = state
-        .repo
-        .download(id)
-        .await?
-        .ok_or_else(|| ApiError::from(RepoError::not_found(format!("模板 {id}"))))?;
-    Ok((
-        StatusCode::OK,
-        [(CONTENT_TYPE, XLSX_MIME)],
-        [(
-            CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"", excel.filename),
-        )],
-        excel.content,
-    )
-        .into_response())
+/// 短时下载地址：URL、到期时间与文件元数据。
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct DownloadUrl {
+    url: String,
+    expires_at: i64,
+    filename: String,
+    media_type: String,
+    size_bytes: i64,
 }
 
-#[derive(Deserialize)]
-pub struct ProductModelPayload {
+/// 签发 Excel 原件的短时下载 URL；对象不公开，须先通过 API 鉴权。
+#[utoipa::path(
+    get, path = "/api/v1/templates/{id}/file", tag = "报告模板",
+    params(("id" = i64, Path, description = "模板 ID")),
+    responses((status = 200, body = DownloadUrl), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn download(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<DownloadUrl>, ApiError> {
+    let meta = state
+        .repo
+        .template_file(id)
+        .await?
+        .ok_or_else(|| ApiError::from(RepoError::not_found(format!("模板 {id}"))))?;
+    let url = state
+        .storage
+        .presign_download(&meta.object_key, state.presign_ttl)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(DownloadUrl {
+        url,
+        expires_at: now_secs() + state.presign_ttl.as_secs() as i64,
+        filename: meta.filename,
+        media_type: meta.media_type,
+        size_bytes: meta.size_bytes,
+    }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub(crate) struct ProductModelPayload {
     name: String,
 }
 
 /// 确认阶段查看与修改产品型号：按 (客户, 型号名) 复用记录。
-async fn set_product_model(
+#[utoipa::path(
+    post, path = "/api/v1/templates/{id}/product-model", tag = "报告模板",
+    params(("id" = i64, Path, description = "模板 ID")),
+    request_body = ProductModelPayload,
+    responses((status = 200, body = TemplateVersion), (status = 404, body = crate::openapi::ApiErrorResponse), (status = 409, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn set_product_model(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(payload): Json<ProductModelPayload>,
@@ -130,7 +195,12 @@ async fn set_product_model(
 }
 
 /// 将待确认版本置为已生效。
-async fn activate(
+#[utoipa::path(
+    post, path = "/api/v1/templates/{id}/activate", tag = "报告模板",
+    params(("id" = i64, Path, description = "模板 ID")),
+    responses((status = 200, body = TemplateVersion), (status = 404, body = crate::openapi::ApiErrorResponse), (status = 409, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn activate(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<TemplateVersion>, ApiError> {

@@ -10,6 +10,7 @@ use axum::{
 use http_body_util::BodyExt;
 use qc_backend::db::Pinger;
 use qc_backend::repo::InMemoryRepo;
+use qc_backend::storage::InMemoryStore;
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -36,6 +37,8 @@ fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
         pinger: Arc::new(StubPinger { up: db_up }),
         auth: Arc::new(validator),
         repo: Arc::new(InMemoryRepo::default()),
+        storage: Arc::new(InMemoryStore::default()),
+        presign_ttl: std::time::Duration::from_secs(300),
     })
 }
 
@@ -44,6 +47,8 @@ fn app_without_auth_config(key: &TestKey) -> axum::Router {
         pinger: Arc::new(StubPinger { up: true }),
         auth: Arc::new(jwks_provider(key, "", "")),
         repo: Arc::new(InMemoryRepo::default()),
+        storage: Arc::new(InMemoryStore::default()),
+        presign_ttl: std::time::Duration::from_secs(300),
     })
 }
 
@@ -98,6 +103,18 @@ async fn healthz_reports_503_when_db_down() {
     let (status, body) = get(router, "/healthz", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, json!({"status": "degraded", "db": "down"}));
+}
+
+#[tokio::test]
+async fn openapi_json_is_public_and_describes_api() {
+    let key = TestKey::generate();
+    let router = app_with(&key, true);
+    let (status, body) = get(router, "/openapi.json", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["openapi"], "3.1.0");
+    assert!(body["paths"]["/api/v1/customers"].is_object());
+    assert!(body["paths"]["/api/v1/product-models"].is_object());
+    assert!(body["components"]["securitySchemes"]["bearer_auth"].is_object());
 }
 
 #[tokio::test]

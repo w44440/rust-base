@@ -11,6 +11,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use qc_backend::auth::{KeyProvider, TokenValidator};
 use qc_backend::db::Pinger;
 use qc_backend::repo::Repo;
+use qc_backend::storage::InMemoryStore;
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
     pkcs1::{EncodeRsaPrivateKey, LineEnding},
@@ -131,16 +132,19 @@ impl Pinger for DownPinger {
 const ISSUER: &str = "https://auth.example.com/oidc";
 const AUDIENCE: &str = "qc-api";
 
-/// 用内存 repo 构建完整应用，返回 router 与签发 token 用的密钥。
-pub fn test_app(repo: Arc<dyn Repo>) -> (axum::Router, TestKey) {
+/// 用内存 repo 与内存对象存储构建完整应用，返回 router、签发 token 用的密钥和存储句柄。
+pub fn test_app(repo: Arc<dyn Repo>) -> (axum::Router, TestKey, Arc<InMemoryStore>) {
     let key = TestKey::generate();
     let validator = jwks_provider(&key, ISSUER, AUDIENCE);
+    let storage = Arc::new(InMemoryStore::default());
     let router = qc_backend::build_router(qc_backend::AppState {
         pinger: Arc::new(OkPinger),
         auth: Arc::new(validator),
         repo,
+        storage: storage.clone(),
+        presign_ttl: std::time::Duration::from_secs(300),
     });
-    (router, key)
+    (router, key, storage)
 }
 
 pub fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {

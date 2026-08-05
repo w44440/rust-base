@@ -8,7 +8,8 @@ use qc_backend::repo::InMemoryRepo;
 use serde_json::json;
 
 fn app() -> (axum::Router, common::TestKey) {
-    test_app(Arc::new(InMemoryRepo::default()))
+    let (router, key, _) = test_app(Arc::new(InMemoryRepo::default()));
+    (router, key)
 }
 
 #[tokio::test]

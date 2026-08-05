@@ -11,7 +11,7 @@ pub use postgres::PgRepo;
 /// `Repo` 是唯一的数据访问 seam：handler 只依赖它，生产用 Postgres 实现，
 /// 测试注入内存实现。错误通过 [`RepoError`] 区分 404 与冲突，便于映射 HTTP 状态码。
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, sqlx::Type, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum TemplateStatus {
@@ -20,21 +20,24 @@ pub enum TemplateStatus {
     Superseded,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct Customer {
     pub id: i64,
     pub name: String,
     pub created_at: i64,
 }
 
-/// 一份报告模板的 Excel 原件：原始文件名与内容。
+/// 模板 Excel 原件的文件元数据：内容在对象存储中，数据库只保存索引。
 #[derive(Debug, Clone)]
-pub struct ExcelFile {
+pub struct TemplateFile {
+    pub object_key: String,
     pub filename: String,
-    pub content: Vec<u8>,
+    pub media_type: String,
+    pub size_bytes: i64,
+    pub checksum_sha256: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct TemplateVersion {
     pub id: i64,
     pub customer_id: i64,
@@ -45,7 +48,7 @@ pub struct TemplateVersion {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct ProductModel {
     pub id: i64,
     pub customer_id: i64,
@@ -84,12 +87,12 @@ pub trait Repo: Send + Sync {
 
     async fn delete_customer(&self, id: i64) -> RepoResult<()>;
 
-    /// 上传报告模板的 Excel 原件：产品型号和正式版本号均暂未确认。
+    /// 登记报告模板原件的元数据：内容已由调用方写入对象存储；
+    /// 产品型号和正式版本号均暂未确认。
     async fn upload_template(
         &self,
         customer_id: i64,
-        filename: &str,
-        file: &[u8],
+        file: &TemplateFile,
     ) -> RepoResult<TemplateVersion>;
 
     async fn list_versions(&self, customer_id: i64) -> RepoResult<Vec<TemplateVersion>>;
@@ -105,6 +108,7 @@ pub trait Repo: Send + Sync {
     /// 将待确认版本置为已生效；须已确认产品型号，非待确认状态返回冲突。
     async fn activate(&self, template_id: i64) -> RepoResult<TemplateVersion>;
 
-    /// 返回报告模板的 Excel 原件，便于下载。
-    async fn download(&self, id: i64) -> RepoResult<Option<ExcelFile>>;
+    /// 返回模板原件的文件元数据（对象键、文件名、媒体类型、大小、校验值），
+    /// 供签发下载地址或读取原件内容。
+    async fn template_file(&self, id: i64) -> RepoResult<Option<TemplateFile>>;
 }

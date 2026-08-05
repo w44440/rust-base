@@ -4,7 +4,8 @@ use std::{
 };
 
 use super::{
-    Customer, ExcelFile, ProductModel, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion,
+    Customer, ProductModel, Repo, RepoError, RepoResult, TemplateFile, TemplateStatus,
+    TemplateVersion,
 };
 
 /// 内存实现：供测试注入，行为与 Postgres 实现保持一致。
@@ -28,8 +29,7 @@ struct MemTemplate {
     product_model_id: Option<i64>,
     version: Option<i32>,
     status: TemplateStatus,
-    filename: String,
-    file: Vec<u8>,
+    file: TemplateFile,
     created_at: i64,
 }
 
@@ -74,7 +74,7 @@ impl InMemoryRepo {
             product_model: model_name,
             version: t.version,
             status: t.status,
-            filename: t.filename.clone(),
+            filename: t.file.filename.clone(),
             created_at: t.created_at,
         }
     }
@@ -160,11 +160,17 @@ impl Repo for InMemoryRepo {
     async fn upload_template(
         &self,
         customer_id: i64,
-        filename: &str,
-        file: &[u8],
+        file: &TemplateFile,
     ) -> RepoResult<TemplateVersion> {
         let mut mem = self.lock();
         self.require_customer(&mem, customer_id)?;
+        if mem
+            .templates
+            .values()
+            .any(|t| t.file.object_key == file.object_key)
+        {
+            return Err(RepoError::conflict("模板对象键冲突，请重试"));
+        }
         mem.next_template_id += 1;
         let id = mem.next_template_id;
         let template = MemTemplate {
@@ -172,8 +178,7 @@ impl Repo for InMemoryRepo {
             product_model_id: None,
             version: None,
             status: TemplateStatus::Pending,
-            filename: filename.to_string(),
-            file: file.to_vec(),
+            file: file.clone(),
             created_at: self.now(),
         };
         mem.templates.insert(id, template);
@@ -326,11 +331,8 @@ impl Repo for InMemoryRepo {
         ))
     }
 
-    async fn download(&self, id: i64) -> RepoResult<Option<ExcelFile>> {
+    async fn template_file(&self, id: i64) -> RepoResult<Option<TemplateFile>> {
         let mem = self.lock();
-        Ok(mem.templates.get(&id).map(|t| ExcelFile {
-            filename: t.filename.clone(),
-            content: t.file.clone(),
-        }))
+        Ok(mem.templates.get(&id).map(|t| t.file.clone()))
     }
 }

@@ -7,6 +7,7 @@ use qc_backend::{
     config::Config,
     db::PgPinger,
     repo::PgRepo,
+    storage::{ObjectStore, S3Store, migrate_legacy_template_files},
     telemetry,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -37,6 +38,21 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("执行数据库迁移失败")?;
 
+    let missing = config.rustfs.missing_required();
+    anyhow::ensure!(
+        missing.is_empty(),
+        "RustFS 配置缺失：{}",
+        missing.join(", ")
+    );
+    let storage: Arc<dyn ObjectStore> = Arc::new(S3Store::new(&config.rustfs)?);
+    storage
+        .check_bucket()
+        .await
+        .context("RustFS bucket 检查失败")?;
+    migrate_legacy_template_files(&pool, storage.as_ref())
+        .await
+        .context("迁移模板文件到 RustFS 失败")?;
+
     let state = AppState {
         pinger: Arc::new(PgPinger(pool.clone())),
         auth: Arc::new(TokenValidator::new(
@@ -45,6 +61,8 @@ async fn main() -> anyhow::Result<()> {
             &config.logto_audience,
         )),
         repo: Arc::new(PgRepo::new(pool)),
+        storage,
+        presign_ttl: std::time::Duration::from_secs(config.rustfs.presign_ttl_secs),
     };
 
     let app = qc_backend::build_router(state);

@@ -15,6 +15,12 @@ pub const CONFIG_KEYS: &[&str] = &[
     "OTEL_SERVICE_NAME",
     "OTEL_RESOURCE_ATTRIBUTES",
     "RUST_LOG",
+    "RUSTFS_ENDPOINT",
+    "RUSTFS_BUCKET",
+    "RUSTFS_ACCESS_KEY",
+    "RUSTFS_SECRET_KEY",
+    "RUSTFS_REGION",
+    "RUSTFS_PRESIGN_TTL_SECS",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +34,38 @@ pub struct Config {
     /// 是否启用 OTLP 导出：任一端点变量非空即启用，具体端点由导出器自行读取环境变量。
     pub otel_enabled: bool,
     pub log_level: String,
+    pub rustfs: RustfsConfig,
+}
+
+/// RustFS（S3 兼容）对象存储配置。四项必填缺失时进程启动明确失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustfsConfig {
+    pub endpoint: String,
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    pub region: String,
+    pub presign_ttl_secs: u64,
+}
+
+impl RustfsConfig {
+    /// 缺失的必填环境变量名，供启动失败时逐项报告。
+    pub fn missing_required(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.endpoint.trim().is_empty() {
+            missing.push("RUSTFS_ENDPOINT");
+        }
+        if self.bucket.trim().is_empty() {
+            missing.push("RUSTFS_BUCKET");
+        }
+        if self.access_key.trim().is_empty() {
+            missing.push("RUSTFS_ACCESS_KEY");
+        }
+        if self.secret_key.trim().is_empty() {
+            missing.push("RUSTFS_SECRET_KEY");
+        }
+        missing
+    }
 }
 
 impl Config {
@@ -60,6 +98,17 @@ impl Config {
             .iter()
             .any(|k| env::var(k).is_ok_and(|v| !v.trim().is_empty())),
             log_level: env::var("RUST_LOG").unwrap_or_else(|_| "info".to_string()),
+            rustfs: RustfsConfig {
+                endpoint: env::var("RUSTFS_ENDPOINT").unwrap_or_default(),
+                bucket: env::var("RUSTFS_BUCKET").unwrap_or_default(),
+                access_key: env::var("RUSTFS_ACCESS_KEY").unwrap_or_default(),
+                secret_key: env::var("RUSTFS_SECRET_KEY").unwrap_or_default(),
+                region: env::var("RUSTFS_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
+                presign_ttl_secs: env::var("RUSTFS_PRESIGN_TTL_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(300),
+            },
         }
     }
 }
@@ -157,5 +206,52 @@ mod tests {
         )]);
         let cfg = Config::from_env();
         assert!(cfg.otel_enabled);
+    }
+
+    #[test]
+    fn rustfs_defaults_are_empty_with_sensible_fallbacks() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::with_vars(&[]);
+        let cfg = Config::from_env();
+        assert_eq!(
+            cfg.rustfs.missing_required(),
+            vec![
+                "RUSTFS_ENDPOINT",
+                "RUSTFS_BUCKET",
+                "RUSTFS_ACCESS_KEY",
+                "RUSTFS_SECRET_KEY"
+            ]
+        );
+        assert_eq!(cfg.rustfs.region, "us-east-1");
+        assert_eq!(cfg.rustfs.presign_ttl_secs, 300);
+    }
+
+    #[test]
+    fn rustfs_parses_explicit_values() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::with_vars(&[
+            ("RUSTFS_ENDPOINT", "http://rustfs:9000"),
+            ("RUSTFS_BUCKET", "qc-files"),
+            ("RUSTFS_ACCESS_KEY", "ak"),
+            ("RUSTFS_SECRET_KEY", "sk"),
+            ("RUSTFS_REGION", "cn-north-1"),
+            ("RUSTFS_PRESIGN_TTL_SECS", "600"),
+        ]);
+        let cfg = Config::from_env();
+        assert!(cfg.rustfs.missing_required().is_empty());
+        assert_eq!(cfg.rustfs.endpoint, "http://rustfs:9000");
+        assert_eq!(cfg.rustfs.bucket, "qc-files");
+        assert_eq!(cfg.rustfs.access_key, "ak");
+        assert_eq!(cfg.rustfs.secret_key, "sk");
+        assert_eq!(cfg.rustfs.region, "cn-north-1");
+        assert_eq!(cfg.rustfs.presign_ttl_secs, 600);
+    }
+
+    #[test]
+    fn rustfs_invalid_ttl_falls_back_to_default() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::with_vars(&[("RUSTFS_PRESIGN_TTL_SECS", "abc")]);
+        let cfg = Config::from_env();
+        assert_eq!(cfg.rustfs.presign_ttl_secs, 300);
     }
 }

@@ -3,13 +3,14 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{send_json, send_raw, send_upload, test_app, token};
+use common::{send_json, send_upload, test_app, token};
 use qc_backend::repo::InMemoryRepo;
+use qc_backend::storage::{InMemoryStore, ObjectStore};
 use serde_json::json;
 
 const EXCEL: &[u8] = b"PK\x03\x04fake-xlsx-content";
 
-fn app() -> (axum::Router, common::TestKey) {
+fn app() -> (axum::Router, common::TestKey, Arc<InMemoryStore>) {
     test_app(Arc::new(InMemoryRepo::default()))
 }
 
@@ -28,7 +29,7 @@ async fn create_customer(router: &axum::Router, key: &common::TestKey, name: &st
 
 #[tokio::test]
 async fn upload_requires_auth() {
-    let (router, _) = app();
+    let (router, _, _store) = app();
     let (status, body) = send_upload(
         router,
         "/api/v1/customers/1/templates",
@@ -43,7 +44,7 @@ async fn upload_requires_auth() {
 
 #[tokio::test]
 async fn upload_creates_pending_without_confirmed_version() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let (status, body) = send_upload(
@@ -65,7 +66,7 @@ async fn upload_creates_pending_without_confirmed_version() {
 
 #[tokio::test]
 async fn upload_does_not_assign_version_before_product_model_confirmation() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_a = create_customer(&router, &key, "客户A").await;
     let customer_b = create_customer(&router, &key, "客户B").await;
     let t = token(&key, &[]);
@@ -103,7 +104,7 @@ async fn upload_does_not_assign_version_before_product_model_confirmation() {
 
 #[tokio::test]
 async fn upload_to_missing_customer_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
     let (status, body) = send_upload(
         router,
@@ -119,7 +120,7 @@ async fn upload_to_missing_customer_returns_404() {
 
 #[tokio::test]
 async fn upload_without_file_field_returns_400() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let (status, _) = send_json(
@@ -134,8 +135,8 @@ async fn upload_without_file_field_returns_400() {
 }
 
 #[tokio::test]
-async fn download_returns_original_file_and_filename() {
-    let (router, key) = app();
+async fn download_issues_presigned_url_and_metadata() {
+    let (router, key, store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let (_, created) = send_upload(
@@ -148,30 +149,48 @@ async fn download_returns_original_file_and_filename() {
     .await;
     let id = created["id"].as_i64().unwrap();
 
-    let (status, content_type, bytes) = send_raw(
+    let before = common::now_ts();
+    let (status, body) = send_json(
         router,
         "GET",
         &format!("/api/v1/templates/{id}/file"),
         Some(format!("Bearer {t}")),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["filename"], "模板.xlsx");
     assert_eq!(
-        content_type.as_deref(),
-        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        body["media_type"],
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     );
-    assert_eq!(bytes, EXCEL);
+    assert_eq!(body["size_bytes"], EXCEL.len() as i64);
+    let expires_at = body["expires_at"].as_i64().unwrap();
+    assert!(expires_at > before && expires_at <= before + 300);
+
+    // 预签名地址指向对象键，对象内容与上传字节一致。
+    let url = body["url"].as_str().unwrap();
+    let key_in_store = url
+        .strip_prefix("mem://presigned/")
+        .and_then(|rest| rest.split('?').next())
+        .expect("内存存储预签名地址形态");
+    assert!(key_in_store.starts_with("templates/"));
+    assert_eq!(
+        store.get(key_in_store).await.unwrap().as_deref(),
+        Some(EXCEL)
+    );
 }
 
 #[tokio::test]
 async fn download_missing_template_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
-    let (status, _, _) = send_raw(
+    let (status, _) = send_json(
         router,
         "GET",
         "/api/v1/templates/999/file",
         Some(format!("Bearer {t}")),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -179,7 +198,7 @@ async fn download_missing_template_returns_404() {
 
 #[tokio::test]
 async fn list_versions_shows_all_versions_ascending() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -231,7 +250,7 @@ async fn list_versions_shows_all_versions_ascending() {
 
 #[tokio::test]
 async fn list_versions_of_missing_customer_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
     let (status, _) = send_json(
         router,
@@ -246,7 +265,7 @@ async fn list_versions_of_missing_customer_returns_404() {
 
 #[tokio::test]
 async fn set_product_model_returns_it_in_template() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -274,7 +293,7 @@ async fn set_product_model_returns_it_in_template() {
 
 #[tokio::test]
 async fn set_product_model_reuses_record_for_same_customer_and_model() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -317,7 +336,7 @@ async fn set_product_model_reuses_record_for_same_customer_and_model() {
 
 #[tokio::test]
 async fn product_model_is_global_and_normalized() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_a = create_customer(&router, &key, "客户A").await;
     let customer_b = create_customer(&router, &key, "客户B").await;
     let t = token(&key, &[]);
@@ -360,7 +379,7 @@ async fn product_model_is_global_and_normalized() {
 
 #[tokio::test]
 async fn activating_new_model_version_supersedes_old_one() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -430,7 +449,7 @@ async fn activating_new_model_version_supersedes_old_one() {
 
 #[tokio::test]
 async fn set_product_model_rejects_blank_name() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -457,7 +476,7 @@ async fn set_product_model_rejects_blank_name() {
 
 #[tokio::test]
 async fn set_product_model_on_missing_template_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
     let (status, body) = send_json(
         router,
@@ -473,7 +492,7 @@ async fn set_product_model_on_missing_template_returns_404() {
 
 #[tokio::test]
 async fn activate_without_product_model_returns_conflict() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -515,7 +534,7 @@ async fn confirm_model(router: &axum::Router, key: &common::TestKey, id: i64) {
 
 #[tokio::test]
 async fn activate_makes_version_active() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -548,7 +567,7 @@ async fn activate_makes_version_active() {
 
 #[tokio::test]
 async fn set_product_model_after_activate_returns_conflict() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -586,7 +605,7 @@ async fn set_product_model_after_activate_returns_conflict() {
 
 #[tokio::test]
 async fn activate_active_version_returns_conflict() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -625,7 +644,7 @@ async fn activate_active_version_returns_conflict() {
 
 #[tokio::test]
 async fn activate_missing_template_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
     let (status, _) = send_json(
         router,
@@ -640,7 +659,7 @@ async fn activate_missing_template_returns_404() {
 
 #[tokio::test]
 async fn delete_customer_with_templates_returns_conflict() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -667,7 +686,7 @@ async fn delete_customer_with_templates_returns_conflict() {
 
 #[tokio::test]
 async fn get_single_template_returns_detail() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;
     let t = token(&key, &[]);
     let path = format!("/api/v1/customers/{customer_id}/templates");
@@ -698,7 +717,7 @@ async fn get_single_template_returns_detail() {
 
 #[tokio::test]
 async fn get_missing_template_returns_404() {
-    let (router, key) = app();
+    let (router, key, _store) = app();
     let t = token(&key, &[]);
     let (status, _) = send_json(
         router,

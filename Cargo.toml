@@ -8,14 +8,17 @@ anyhow = "1.0.104"
 async-trait = "0.1.91"
 axum = { version = "0.8.9", features = ["multipart"] }
 dotenvy = "0.15.7"
+hex = "0.4.3"
 jsonwebtoken = { version = "11.0.0", features = ["rust_crypto"] }
 opentelemetry = "0.32.0"
 opentelemetry-appender-tracing = "0.32.0"
 opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "logs", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.32.1", features = ["trace", "rt-tokio", "logs"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls", "stream"] }
+rusty-s3 = "0.10.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+sha2 = "0.11.0"
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "derive", "migrate", "macros"] }
 thiserror = "2.0.17"
 tokio = { version = "1.53.1", features = ["full"] }
@@ -23,6 +26,8 @@ tower-http = { version = "0.7.0", features = ["trace"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.33.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "tracing-log"] }
+utoipa = { version = "5.4.0", features = ["axum_extras"] }
+uuid = { version = "1.24.0", features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = "0.1.4"

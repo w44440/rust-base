@@ -1,7 +1,8 @@
 use sqlx::{PgPool, Row};
 
 use super::{
-    Customer, ExcelFile, ProductModel, Repo, RepoError, RepoResult, TemplateStatus, TemplateVersion,
+    Customer, ProductModel, Repo, RepoError, RepoResult, TemplateFile, TemplateStatus,
+    TemplateVersion,
 };
 
 /// Postgres 持久化实现。
@@ -127,24 +128,27 @@ impl Repo for PgRepo {
     async fn upload_template(
         &self,
         customer_id: i64,
-        filename: &str,
-        file: &[u8],
+        file: &TemplateFile,
     ) -> RepoResult<TemplateVersion> {
         let id = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO report_templates (customer_id, status, filename, file)
-             VALUES ($1, 'pending', $2, $3)
+            "INSERT INTO report_templates
+               (customer_id, status, filename, object_key, media_type, size_bytes, checksum_sha256)
+             VALUES ($1, 'pending', $2, $3, $4, $5, $6)
              RETURNING id",
         )
         .bind(customer_id)
-        .bind(filename)
-        .bind(file)
+        .bind(&file.filename)
+        .bind(&file.object_key)
+        .bind(&file.media_type)
+        .bind(file.size_bytes)
+        .bind(&file.checksum_sha256)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
             map_db_error_with_foreign_key(
                 e,
                 format!("客户 {customer_id}"),
-                "版本号并发冲突，请重试".to_string(),
+                "模板对象键冲突，请重试".to_string(),
             )
         })?;
         Ok(self.get_template(id).await?.expect("刚插入的模板"))
@@ -308,14 +312,28 @@ impl Repo for PgRepo {
         }
     }
 
-    async fn download(&self, id: i64) -> RepoResult<Option<ExcelFile>> {
-        let row = sqlx::query("SELECT filename, file FROM report_templates WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|r| ExcelFile {
-            filename: r.get("filename"),
-            content: r.get("file"),
-        }))
+    async fn template_file(&self, id: i64) -> RepoResult<Option<TemplateFile>> {
+        let row = sqlx::query(
+            "SELECT object_key, filename, media_type, size_bytes, checksum_sha256
+             FROM report_templates WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| {
+            let object_key: Option<String> = r.get("object_key");
+            object_key
+                .map(|object_key| TemplateFile {
+                    object_key,
+                    filename: r.get("filename"),
+                    media_type: r.get("media_type"),
+                    size_bytes: r.get("size_bytes"),
+                    checksum_sha256: r.get("checksum_sha256"),
+                })
+                .ok_or_else(|| {
+                    RepoError::Other(anyhow::anyhow!("模板 {id} 缺少对象键，启动数据迁移未完成"))
+                })
+        })
+        .transpose()
     }
 }

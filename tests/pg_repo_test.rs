@@ -4,12 +4,22 @@
 
 use std::sync::Arc;
 
-use qc_backend::repo::{ExcelFile, PgRepo, Repo, RepoError, TemplateStatus};
+use qc_backend::repo::{PgRepo, Repo, RepoError, TemplateFile, TemplateStatus};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::Mutex;
 
 static PG_LOCK: Mutex<()> = Mutex::const_new(());
+
+fn file(filename: &str, content: &[u8]) -> TemplateFile {
+    TemplateFile {
+        object_key: format!("templates/test-{filename}"),
+        filename: filename.to_string(),
+        media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".to_string(),
+        size_bytes: content.len() as i64,
+        checksum_sha256: qc_backend::storage::sha256_hex(content),
+    }
+}
 
 /// 连接、跑迁移、清空表；无 DATABASE_URL 或连接失败时返回 None（跳过）。
 async fn setup() -> Option<(PgPool, Arc<PgRepo>)> {
@@ -73,7 +83,7 @@ async fn upload_increments_version_and_stays_pending() {
     let customer = repo.create_customer("客户A").await.expect("创建客户");
 
     let v1 = repo
-        .upload_template(customer.id, "v1.xlsx", b"content-1")
+        .upload_template(customer.id, &file("v1.xlsx", b"content-1"))
         .await
         .expect("上传 v1");
     assert!(v1.version.is_none());
@@ -81,7 +91,7 @@ async fn upload_increments_version_and_stays_pending() {
     assert!(v1.product_model.is_none());
 
     let v2 = repo
-        .upload_template(customer.id, "v2.xlsx", b"content-2")
+        .upload_template(customer.id, &file("v2.xlsx", b"content-2"))
         .await
         .expect("上传 v2");
     assert!(v2.version.is_none());
@@ -92,7 +102,7 @@ async fn upload_increments_version_and_stays_pending() {
 
     assert!(
         matches!(
-            repo.upload_template(99999, "x.xlsx", b"x").await,
+            repo.upload_template(99999, &file("x.xlsx", b"x")).await,
             Err(RepoError::NotFound(_))
         ),
         "上传到不存在的客户应 404"
@@ -108,11 +118,11 @@ async fn product_model_reused_per_customer_and_locked_after_activate() {
     };
     let customer = repo.create_customer("客户A").await.expect("创建客户");
     let v1 = repo
-        .upload_template(customer.id, "v1.xlsx", b"c")
+        .upload_template(customer.id, &file("v1.xlsx", b"c"))
         .await
         .expect("上传");
     let v2 = repo
-        .upload_template(customer.id, "v2.xlsx", b"c")
+        .upload_template(customer.id, &file("v2.xlsx", b"c"))
         .await
         .expect("上传");
 
@@ -149,7 +159,7 @@ async fn activate_requires_product_model_and_is_idempotent_guarded() {
     };
     let customer = repo.create_customer("客户A").await.expect("创建客户");
     let v1 = repo
-        .upload_template(customer.id, "v1.xlsx", b"c")
+        .upload_template(customer.id, &file("v1.xlsx", b"c"))
         .await
         .expect("上传");
 
@@ -185,17 +195,21 @@ async fn download_roundtrips_bytes_and_filename() {
     let customer = repo.create_customer("客户A").await.expect("创建客户");
     let payload = vec![0x50, 0x4b, 0x03, 0x04, 0xde, 0xad, 0xbe, 0xef];
     let v1 = repo
-        .upload_template(customer.id, "模板.xlsx", &payload)
+        .upload_template(customer.id, &file("模板.xlsx", &payload))
         .await
         .expect("上传");
 
-    let ExcelFile { filename, content } =
-        repo.download(v1.id).await.expect("下载").expect("模板存在");
-    assert_eq!(filename, "模板.xlsx");
-    assert_eq!(content, payload);
+    let file = repo
+        .template_file(v1.id)
+        .await
+        .expect("读取文件元数据")
+        .expect("模板存在");
+    assert_eq!(file.filename, "模板.xlsx");
+    assert_eq!(file.object_key, "templates/test-模板.xlsx");
+    assert_eq!(file.size_bytes, payload.len() as i64);
 
     assert!(
-        matches!(repo.download(99999).await, Ok(None)),
+        matches!(repo.template_file(99999).await, Ok(None)),
         "不存在的模板"
     );
 }
@@ -208,7 +222,7 @@ async fn delete_customer_with_templates_returns_conflict() {
         return;
     };
     let customer = repo.create_customer("客户A").await.expect("创建客户");
-    repo.upload_template(customer.id, "v1.xlsx", b"c")
+    repo.upload_template(customer.id, &file("v1.xlsx", b"c"))
         .await
         .expect("上传");
 
