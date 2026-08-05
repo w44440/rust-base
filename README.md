@@ -81,7 +81,21 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 
 ## 本地开发
 
-本机数据库为 base-postgres 容器（`127.0.0.1:5432`），qc 项目专用库 `qc_go`。连接串见本地 `.env`（不提交到仓库），按需导出：
+先连接 Postgres 系统库创建开发库和测试库（脚本幂等，不会删除已有数据）：
+
+```bash
+psql "postgres://qc:qc@localhost:5432/postgres" \
+  -f scripts/create-postgres-databases.sql
+```
+
+如果 `qc` 没有建库权限，请用管理员连接执行，并确保 `qc` 角色已存在：
+
+```bash
+psql "postgres://postgres:<管理员密码>@localhost:5432/postgres" \
+  -f scripts/create-postgres-databases.sql
+```
+
+本机数据库为 base-postgres 容器（`127.0.0.1:5432`），开发库为 `qc_go`，测试库为 `qc_go_test`。连接串见本地 `.env`（不提交到仓库），按需导出：
 
 ```bash
 cp .env.example .env  # 首次配置；填写 Logto 和 RustFS 凭证
@@ -100,6 +114,8 @@ cargo test --test pg_repo_test
 ```
 
 `.env.test` 不提交仓库；建议使用 `qc_go_test` 数据库、`qc-test` 私有 bucket 和仅允许访问该 bucket 的 RustFS 凭证。
+
+如果使用项目的 Docker Compose，容器内数据库主机名是 `db`，不是 `localhost`；宿主机本地 `cargo run` 则使用 `.env` 中的 `localhost:5432`。
 
 ## 认证
 
