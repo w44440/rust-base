@@ -81,19 +81,15 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 
 ## 本地开发
 
-先连接 Postgres 系统库创建开发库和测试库（脚本幂等，不会删除已有数据）：
-
-```bash
-psql "postgres://qc:qc@localhost:5432/postgres" \
-  -f scripts/create-postgres-databases.sql
-```
-
-如果 `qc` 没有建库权限，请用管理员连接执行，并确保 `qc` 角色已存在：
+首次安装时，使用具备创建角色/数据库权限的 Postgres 管理员连接系统库。脚本会先创建应用角色 `qc`，再创建开发库和测试库；脚本幂等，不会删除已有数据：
 
 ```bash
 psql "postgres://postgres:<管理员密码>@localhost:5432/postgres" \
+  -v APP_ROLE=qc -v APP_PASSWORD=qc \
   -f scripts/create-postgres-databases.sql
 ```
+
+如果不希望使用默认的开发密码，可替换 `APP_PASSWORD`，并同步修改 `.env` / `.env.test` 中的连接串密码。
 
 本机数据库为 base-postgres 容器（`127.0.0.1:5432`），开发库为 `qc_go`，测试库为 `qc_go_test`。连接串见本地 `.env`（不提交到仓库），按需导出：
 
