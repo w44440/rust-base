@@ -39,6 +39,14 @@ fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
     })
 }
 
+fn app_without_auth_config(key: &TestKey) -> axum::Router {
+    qc_backend::build_router(qc_backend::AppState {
+        pinger: Arc::new(StubPinger { up: true }),
+        auth: Arc::new(jwks_provider(key, "", "")),
+        repo: Arc::new(InMemoryRepo::default()),
+    })
+}
+
 fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {
     let mut claims = serde_json::json!({
         "sub": "user-42",
@@ -99,6 +107,16 @@ async fn protected_route_rejects_missing_token() {
     let (status, body) = get(router, "/api/v1/whoami", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "missing_token");
+}
+
+#[tokio::test]
+async fn protected_route_rejects_valid_token_when_auth_is_unconfigured() {
+    let key = TestKey::generate();
+    let router = app_without_auth_config(&key);
+    let t = token(&key, &[]);
+    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "invalid_token");
 }
 
 #[tokio::test]

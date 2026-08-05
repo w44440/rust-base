@@ -150,6 +150,7 @@ pub struct Claims {
 pub struct TokenValidator {
     provider: Arc<dyn KeyProvider>,
     validation: Validation,
+    enabled: bool,
 }
 
 impl TokenValidator {
@@ -160,6 +161,7 @@ impl TokenValidator {
     ) -> Self {
         let issuer = issuer.into();
         let audience = audience.into();
+        let enabled = !issuer.is_empty() && !audience.is_empty();
         let mut validation = Validation::new(jsonwebtoken::Algorithm::RS256);
         if !issuer.is_empty() {
             validation.set_issuer(&[issuer]);
@@ -170,10 +172,12 @@ impl TokenValidator {
         Self {
             provider,
             validation,
+            enabled,
         }
     }
 
     pub async fn verify(&self, token: &str) -> anyhow::Result<Claims> {
+        anyhow::ensure!(self.enabled, "认证未配置");
         let header = decode_header(token).context("解析 JWT 头失败")?;
         let kid = header.kid.context("JWT 缺少 kid")?;
         let key = self
