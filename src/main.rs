@@ -23,7 +23,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let _telemetry = telemetry::init(&config)?;
 
-    if config.logto_jwks_uri.is_empty() {
+    if config.logto_issuer.is_empty() {
         tracing::warn!("LOGTO_ISSUER 未配置，受保护接口将拒绝所有请求");
     }
 

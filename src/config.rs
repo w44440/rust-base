@@ -71,13 +71,16 @@ impl RustfsConfig {
 impl Config {
     pub fn from_env() -> Self {
         let logto_issuer = env::var("LOGTO_ISSUER").unwrap_or_default();
-        let logto_jwks_uri = env::var("LOGTO_JWKS_URI").unwrap_or_else(|_| {
-            if logto_issuer.is_empty() {
-                String::new()
-            } else {
-                format!("{logto_issuer}/jwks")
-            }
-        });
+        let logto_jwks_uri = env::var("LOGTO_JWKS_URI")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| {
+                if logto_issuer.is_empty() {
+                    String::new()
+                } else {
+                    format!("{logto_issuer}/jwks")
+                }
+            });
         let port = env::var("PORT").ok().and_then(|v| v.parse().ok());
         if env::var_os("PORT").is_some() && port.is_none() {
             tracing::warn!("PORT 解析失败，回退到默认端口 3003");
@@ -187,6 +190,17 @@ mod tests {
         ]);
         let cfg = Config::from_env();
         assert_eq!(cfg.logto_jwks_uri, "https://auth.example.com/keys/jwks");
+    }
+
+    #[test]
+    fn blank_jwks_uri_uses_issuer_default() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::with_vars(&[
+            ("LOGTO_ISSUER", "https://auth.example.com/oidc"),
+            ("LOGTO_JWKS_URI", "  "),
+        ]);
+        let cfg = Config::from_env();
+        assert_eq!(cfg.logto_jwks_uri, "https://auth.example.com/oidc/jwks");
     }
 
     #[test]
