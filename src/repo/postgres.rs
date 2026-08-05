@@ -155,6 +155,14 @@ impl Repo for PgRepo {
     }
 
     async fn list_versions(&self, customer_id: i64) -> RepoResult<Vec<TemplateVersion>> {
+        let customer_exists =
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM customers WHERE id = $1)")
+                .bind(customer_id)
+                .fetch_one(&self.pool)
+                .await?;
+        if !customer_exists {
+            return Err(RepoError::not_found(format!("客户 {customer_id}")));
+        }
         let rows = sqlx::query(
             "SELECT
                t.id, t.customer_id, pm.name AS product_model, t.version, t.status,
@@ -288,13 +296,18 @@ impl Repo for PgRepo {
             ))),
             Some(_) => {
                 let mut tx = self.pool.begin().await?;
-                let model_id: i64 = sqlx::query_scalar(
+                let model_id: Option<i64> = sqlx::query_scalar(
                     "SELECT product_model_id FROM report_templates
                      WHERE id = $1 AND status = 'pending' FOR UPDATE",
                 )
                 .bind(template_id)
-                .fetch_one(&mut *tx)
+                .fetch_optional(&mut *tx)
                 .await?;
+                let Some(model_id) = model_id else {
+                    return Err(RepoError::conflict(format!(
+                        "模板 {template_id} 不是待确认状态"
+                    )));
+                };
                 sqlx::query(
                     "UPDATE report_templates SET status = 'superseded'
                      WHERE product_model_id = $1 AND status = 'active'",

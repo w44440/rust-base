@@ -45,6 +45,11 @@ CREATE UNIQUE INDEX report_templates_one_active_per_model
     ON report_templates (product_model_id)
     WHERE status = 'active';
 
+-- 版本号按产品型号递增；同一型号的正式版本号不可重复。
+CREATE UNIQUE INDEX report_templates_model_version_key
+    ON report_templates (product_model_id, version)
+    WHERE product_model_id IS NOT NULL AND version IS NOT NULL;
+
 ALTER TABLE product_models ADD CONSTRAINT product_models_customer_id_id_key
     UNIQUE (customer_id, id);
 ALTER TABLE report_templates ADD CONSTRAINT report_templates_customer_model_fkey

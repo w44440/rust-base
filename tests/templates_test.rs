@@ -604,6 +604,77 @@ async fn set_product_model_after_activate_returns_conflict() {
 }
 
 #[tokio::test]
+async fn set_product_model_after_superseded_returns_conflict() {
+    let (router, key, _store) = app();
+    let customer_id = create_customer(&router, &key, "客户A").await;
+    let t = token(&key, &[]);
+    let path = format!("/api/v1/customers/{customer_id}/templates");
+
+    let (_, first) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v1.xlsx",
+        EXCEL,
+    )
+    .await;
+    let first_id = first["id"].as_i64().unwrap();
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{first_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号A"})),
+    )
+    .await;
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{first_id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+
+    let (_, second) = send_upload(
+        router.clone(),
+        &path,
+        Some(format!("Bearer {t}")),
+        "v2.xlsx",
+        EXCEL,
+    )
+    .await;
+    let second_id = second["id"].as_i64().unwrap();
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{second_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号A"})),
+    )
+    .await;
+    send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{second_id}/activate"),
+        Some(format!("Bearer {t}")),
+        None,
+    )
+    .await;
+
+    let (status, body) = send_json(
+        router,
+        "POST",
+        &format!("/api/v1/templates/{first_id}/product-model"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name": "型号B"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict");
+}
+
+#[tokio::test]
 async fn activate_active_version_returns_conflict() {
     let (router, key, _store) = app();
     let customer_id = create_customer(&router, &key, "客户A").await;

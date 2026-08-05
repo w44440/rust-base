@@ -241,9 +241,9 @@ impl Repo for InMemoryRepo {
             .get(&template_id)
             .map(|t| (t.customer_id, t.status, t.product_model_id, t.version))
             .ok_or_else(|| RepoError::not_found(format!("模板 {template_id}")))?;
-        if status == TemplateStatus::Active {
+        if status != TemplateStatus::Pending {
             return Err(RepoError::conflict(format!(
-                "模板 {template_id} 已生效，产品型号不可再修改"
+                "模板 {template_id} 不是待确认状态"
             )));
         }
         let model_id = match mem
