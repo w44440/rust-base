@@ -11,7 +11,10 @@ use std::collections::HashMap;
 use crate::{
     AppState,
     api::ApiError,
-    repo::{DetectionItem, DetectionItemInput, RepoError, TemplateFile, TemplateVersion},
+    repo::{
+        DetectionItem, DetectionItemInput, RepoError, TemplateFile, TemplateParseSuggestion,
+        TemplateVersion,
+    },
     storage::{PREFIX_TEMPLATES, now_secs, sha256_hex},
 };
 
@@ -25,6 +28,8 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/file", get(download))
         .route("/{id}/product-model", post(set_product_model))
         .route("/{id}/activate", post(activate))
+        .route("/{id}/parse", post(queue_parse))
+        .route("/{id}/parse-suggestion", get(parse_suggestion))
         .route("/{id}/items", get(list_items).post(create_item))
         .route(
             "/{id}/items/{item_id}",
@@ -132,7 +137,19 @@ pub(crate) async fn upload(
         object_key,
     };
     match state.repo.upload_template(customer_id, &meta).await {
-        Ok(template) => Ok((StatusCode::CREATED, Json(template))),
+        Ok(template) => {
+            state
+                .jobs
+                .enqueue(
+                    "parse_template",
+                    serde_json::json!({"template_id": template.id}),
+                    Some(&template.id.to_string()),
+                    3,
+                )
+                .await
+                .map_err(ApiError::internal)?;
+            Ok((StatusCode::CREATED, Json(template)))
+        }
         Err(e) => {
             if let Err(cleanup) = state.storage.delete(&meta.object_key).await {
                 tracing::warn!(error = %cleanup, key = %meta.object_key, "清理孤儿模板对象失败");
@@ -140,6 +157,51 @@ pub(crate) async fn upload(
             Err(e.into())
         }
     }
+}
+
+/// 返回异步解析建议；解析失败时仍可直接使用检测项核对 API 完成配置。
+#[utoipa::path(
+    get, path = "/api/v1/templates/{id}/parse-suggestion", tag = "模板解析",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = TemplateParseSuggestion), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn parse_suggestion(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<TemplateParseSuggestion>, ApiError> {
+    Ok(Json(
+        state.repo.get_parse_suggestion(id).await?.ok_or_else(|| {
+            ApiError::from(RepoError::not_found(format!("模板 {id} 尚无解析结果")))
+        })?,
+    ))
+}
+
+/// 幂等地创建或复用模板解析任务。
+#[utoipa::path(
+    post, path = "/api/v1/templates/{id}/parse", tag = "模板解析",
+    params(("id" = i64, Path)),
+    responses((status = 202), (status = 404, body = crate::openapi::ApiErrorResponse))
+)]
+pub(crate) async fn queue_parse(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .repo
+        .template_file(id)
+        .await?
+        .ok_or_else(|| ApiError::from(RepoError::not_found(format!("模板 {id}"))))?;
+    state
+        .jobs
+        .enqueue(
+            "parse_template",
+            serde_json::json!({"template_id": id}),
+            Some(&id.to_string()),
+            3,
+        )
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 /// 该客户模板版本列表。

@@ -9,6 +9,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use qc_backend::db::Pinger;
+use qc_backend::jobs::InMemoryJobQueue;
 use qc_backend::repo::InMemoryRepo;
 use qc_backend::storage::InMemoryStore;
 use serde_json::json;
@@ -39,6 +40,7 @@ fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
         repo: Arc::new(InMemoryRepo::default()),
         storage: Arc::new(InMemoryStore::default()),
         presign_ttl: std::time::Duration::from_secs(300),
+        jobs: Arc::new(InMemoryJobQueue::default()),
     })
 }
 
@@ -49,6 +51,7 @@ fn app_without_auth_config(key: &TestKey) -> axum::Router {
         repo: Arc::new(InMemoryRepo::default()),
         storage: Arc::new(InMemoryStore::default()),
         presign_ttl: std::time::Duration::from_secs(300),
+        jobs: Arc::new(InMemoryJobQueue::default()),
     })
 }
 

@@ -108,7 +108,9 @@ impl JobQueue for PgJobQueue {
             "INSERT INTO jobs (kind, payload, dedupe_key, max_attempts)
              VALUES ($1, $2, $3, $4)
              ON CONFLICT (kind, dedupe_key) WHERE dedupe_key IS NOT NULL
-             DO UPDATE SET kind = EXCLUDED.kind
+             DO UPDATE SET status = CASE WHEN jobs.status = 'failed' THEN 'pending' ELSE jobs.status END,
+                           run_at = CASE WHEN jobs.status = 'failed' THEN extract(epoch from now())::bigint ELSE jobs.run_at END,
+                           last_error = CASE WHEN jobs.status = 'failed' THEN NULL ELSE jobs.last_error END
              RETURNING id, kind, payload, status, attempts, max_attempts, run_at,
                        lease_owner, lease_until, last_error",
         )
@@ -127,7 +129,7 @@ impl JobQueue for PgJobQueue {
         sqlx::query(
             "UPDATE jobs SET status = 'failed', lease_owner = NULL, lease_until = NULL,
              last_error = COALESCE(last_error, '任务租约耗尽'), updated_at = $1
-             WHERE status = 'processing' AND lease_until < $1 AND attempts >= max_attempts",
+             WHERE status = 'processing' AND lease_until <= $1 AND attempts >= max_attempts",
         )
         .bind(now)
         .execute(&self.pool)
@@ -136,7 +138,7 @@ impl JobQueue for PgJobQueue {
             "WITH candidate AS (
                 SELECT id FROM jobs
                 WHERE (status = 'pending' AND run_at <= $1)
-                   OR (status = 'processing' AND lease_until < $1 AND attempts < max_attempts)
+                   OR (status = 'processing' AND lease_until <= $1 AND attempts < max_attempts)
                 ORDER BY run_at, id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -225,9 +227,18 @@ impl JobQueue for InMemoryJobQueue {
     ) -> anyhow::Result<Job> {
         let mut mem = self.inner.lock().expect("任务队列锁中毒");
         if let Some(key) = dedupe_key
-            && let Some(id) = mem.dedupe.get(&(kind.to_string(), key.to_string()))
+            && let Some(id) = mem
+                .dedupe
+                .get(&(kind.to_string(), key.to_string()))
+                .copied()
         {
-            return Ok(mem.jobs.get(id).expect("去重任务存在").clone());
+            let job = mem.jobs.get_mut(&id).expect("去重任务存在");
+            if job.status == JobStatus::Failed {
+                job.status = JobStatus::Pending;
+                job.run_at = now_secs();
+                job.last_error = None;
+            }
+            return Ok(job.clone());
         }
         mem.next_id += 1;
         let job = Job {
@@ -255,7 +266,7 @@ impl JobQueue for InMemoryJobQueue {
         let now = now_secs();
         for job in mem.jobs.values_mut() {
             if job.status == JobStatus::Processing
-                && job.lease_until.is_some_and(|until| until < now)
+                && job.lease_until.is_some_and(|until| until <= now)
                 && job.attempts >= job.max_attempts
             {
                 job.status = JobStatus::Failed;
@@ -270,7 +281,7 @@ impl JobQueue for InMemoryJobQueue {
             .filter(|job| {
                 (job.status == JobStatus::Pending && job.run_at <= now)
                     || (job.status == JobStatus::Processing
-                        && job.lease_until.is_some_and(|until| until < now)
+                        && job.lease_until.is_some_and(|until| until <= now)
                         && job.attempts < job.max_attempts)
             })
             .min_by_key(|job| (job.run_at, job.id))
@@ -319,7 +330,7 @@ pub trait JobProcessor: Send + Sync {
     async fn process(&self, job: &Job) -> anyhow::Result<JobOutcome>;
 }
 
-pub struct Worker<Q, P> {
+pub struct Worker<Q: ?Sized, P: ?Sized> {
     pub queue: Arc<Q>,
     pub processor: Arc<P>,
     pub owner: String,
@@ -328,8 +339,8 @@ pub struct Worker<Q, P> {
 
 impl<Q, P> Worker<Q, P>
 where
-    Q: JobQueue + 'static,
-    P: JobProcessor + 'static,
+    Q: JobQueue + ?Sized + 'static,
+    P: JobProcessor + ?Sized + 'static,
 {
     pub async fn run_once(&self) -> anyhow::Result<bool> {
         let Some(job) = self.queue.claim_next(&self.owner, self.lease).await? else {
@@ -421,5 +432,29 @@ mod tests {
         );
         queue.mark_failed(job.id, "永久失败").await.unwrap();
         assert_eq!(queue.get(job.id).unwrap().status, JobStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn lease_is_reclaimable_at_the_exact_expiry_second() {
+        let queue = InMemoryJobQueue::default();
+        let job = queue.enqueue("ocr", Value::Null, None, 2).await.unwrap();
+        let claimed = queue
+            .claim_next("worker-a", Duration::from_secs(1))
+            .await
+            .unwrap()
+            .unwrap();
+        {
+            let mut mem = queue.inner.lock().unwrap();
+            mem.jobs.get_mut(&job.id).unwrap().lease_until = Some(now_secs());
+        }
+
+        let reclaimed = queue
+            .claim_next("worker-b", Duration::from_secs(1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reclaimed.id, claimed.id);
+        assert_eq!(reclaimed.attempts, 2);
+        assert_eq!(reclaimed.lease_owner.as_deref(), Some("worker-b"));
     }
 }

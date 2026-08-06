@@ -85,6 +85,24 @@ pub struct DetectionItemInput {
     pub cell_reference: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParseSuggestionStatus {
+    Pending,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct TemplateParseSuggestion {
+    pub template_id: i64,
+    pub status: ParseSuggestionStatus,
+    pub product_model: Option<String>,
+    pub items: Vec<DetectionItemInput>,
+    pub source_text: Option<String>,
+    pub error: Option<String>,
+}
+
 pub fn validate_item(item: &DetectionItemInput) -> RepoResult<()> {
     if item.name.trim().is_empty()
         || item.sheet_name.trim().is_empty()
@@ -180,6 +198,21 @@ pub trait Repo: Send + Sync {
     ) -> RepoResult<DetectionItem>;
     async fn update_item(&self, id: i64, item: &DetectionItemInput) -> RepoResult<DetectionItem>;
     async fn delete_item(&self, id: i64) -> RepoResult<()>;
+
+    async fn save_parse_suggestion(
+        &self,
+        template_id: i64,
+        product_model: Option<&str>,
+        items: &[DetectionItemInput],
+        source_text: Option<&str>,
+    ) -> RepoResult<()>;
+
+    async fn save_parse_failure(&self, template_id: i64, error: &str) -> RepoResult<()>;
+
+    async fn get_parse_suggestion(
+        &self,
+        template_id: i64,
+    ) -> RepoResult<Option<TemplateParseSuggestion>>;
 }
 
 #[cfg(test)]

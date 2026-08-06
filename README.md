@@ -52,6 +52,8 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 | `POST` | `/api/v1/templates/{id}/product-model` | 确认阶段设置/修改产品型号，body `{"name": "..."}`，确认时按型号分配版本号 |
 | `GET` | `/api/v1/product-models?q=...` | 产品型号列表与搜索 |
 | `GET` | `/api/v1/templates/{id}/file` | 下载 Excel 原件 |
+| `POST` | `/api/v1/templates/{id}/parse` | 创建或复用异步模板解析任务，返回 202 |
+| `GET` | `/api/v1/templates/{id}/parse-suggestion` | 查看 AI/本地解析建议；建议可通过检测项核对接口修改 |
 
 产品型号不单独维护：由大模型从 Excel 中自动提取（见 ticket 03）后，在确认阶段通过 `product-model` 接口查看与修改。
 
@@ -76,6 +78,9 @@ curl -H "Authorization: Bearer <token>" http://localhost:3013/api/v1/whoami
 | `RUSTFS_SECRET_KEY` | （必填） | RustFS 密钥 |
 | `RUSTFS_REGION` | `us-east-1` | S3 签名区域 |
 | `RUSTFS_PRESIGN_TTL_SECS` | `300` | 下载预签名 URL 有效期 |
+| `DEEPSEEK_ENDPOINT` | （空） | DeepSeek OpenAI-compatible endpoint；为空时使用本地 xlsx 校验 fallback |
+| `DEEPSEEK_MODEL` | `deepseek-chat` | DeepSeek 模型名 |
+| `DEEPSEEK_API_KEY` | （空） | DeepSeek 凭证；配置 endpoint 时必填 |
 
 `LOGTO_ISSUER` 未配置时受保护接口拒绝所有请求（deny-by-default）。
 
@@ -134,4 +139,5 @@ cargo test --test pg_repo_test
 - `migrations/` — sqlx 迁移（启动时自动执行）
 - `src/storage.rs` — RustFS 对象存储 seam、预签名下载与存量模板迁移
 - `src/jobs.rs` — Postgres/内存任务队列、去重、租约领取与 worker
+- `src/template_parser.rs` — 模板解析供应商 seam、DeepSeek/local fallback 与解析任务处理器
 - `tests/` — 集成测试（真实 RSA 密钥对签发/校验 token，内存 repo 注入）

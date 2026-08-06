@@ -16,6 +16,7 @@ use utoipa::OpenApi;
 use crate::{
     auth::{AuthUser, TokenValidator, require_auth},
     db::Pinger,
+    jobs::JobQueue,
     repo::Repo,
     storage::ObjectStore,
 };
@@ -28,6 +29,7 @@ pub struct AppState {
     pub storage: Arc<dyn ObjectStore>,
     /// 下载地址的预签名有效期。
     pub presign_ttl: Duration,
+    pub jobs: Arc<dyn JobQueue>,
 }
 
 pub fn build_router(state: AppState) -> Router {

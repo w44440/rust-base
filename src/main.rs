@@ -6,9 +6,11 @@ use qc_backend::{
     auth::{RemoteJwks, TokenValidator},
     config::Config,
     db::PgPinger,
+    jobs::{JobQueue, PgJobQueue, Worker},
     repo::PgRepo,
     storage::{ObjectStore, S3Store, migrate_legacy_template_files},
     telemetry,
+    template_parser::{DeepSeekConfig, DeepSeekParser, LocalXlsxParser, TemplateParseProcessor},
 };
 use sqlx::postgres::PgPoolOptions;
 
@@ -53,6 +55,35 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("迁移模板文件到 RustFS 失败")?;
 
+    let repo: Arc<dyn qc_backend::repo::Repo> = Arc::new(PgRepo::new(pool.clone()));
+    let jobs: Arc<dyn JobQueue> = Arc::new(PgJobQueue::new(pool.clone()));
+    let parser: Arc<dyn qc_backend::template_parser::TemplateParser> =
+        if config.deepseek.endpoint.trim().is_empty() {
+            Arc::new(LocalXlsxParser)
+        } else {
+            Arc::new(DeepSeekParser::new(DeepSeekConfig {
+                endpoint: config.deepseek.endpoint.clone(),
+                model: config.deepseek.model.clone(),
+                api_key: config.deepseek.api_key.clone(),
+            })?)
+        };
+    let processor = Arc::new(TemplateParseProcessor {
+        repo: repo.clone(),
+        storage: storage.clone(),
+        parser: parser.clone(),
+    });
+    let worker = Worker {
+        queue: jobs.clone(),
+        processor,
+        owner: format!("template-parser-{}", uuid::Uuid::new_v4()),
+        lease: std::time::Duration::from_secs(60),
+    };
+    tokio::spawn(async move {
+        if let Err(error) = worker.run_forever(std::time::Duration::from_secs(2)).await {
+            tracing::error!(%error, "模板解析 worker 停止");
+        }
+    });
+
     let state = AppState {
         pinger: Arc::new(PgPinger(pool.clone())),
         auth: Arc::new(TokenValidator::new(
@@ -60,9 +91,10 @@ async fn main() -> anyhow::Result<()> {
             &config.logto_issuer,
             &config.logto_audience,
         )),
-        repo: Arc::new(PgRepo::new(pool)),
+        repo,
         storage,
         presign_ttl: std::time::Duration::from_secs(config.rustfs.presign_ttl_secs),
+        jobs,
     };
 
     let app = qc_backend::build_router(state);

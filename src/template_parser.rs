@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::repo::{DetectionItemInput, ItemType};
+use crate::{
+    jobs::{Job, JobOutcome, JobProcessor},
+    repo::Repo,
+    storage::ObjectStore,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateParseResult {
@@ -95,8 +100,8 @@ impl TemplateParser for DeepSeekParser {
     async fn parse(&self, filename: &str, bytes: &[u8]) -> anyhow::Result<TemplateParseResult> {
         self.fallback.parse(filename, bytes).await?;
         let prompt = format!(
-            "分析 Excel 模板 {filename}，只返回 JSON：{{product_model: string|null, items: []}}。检测项必须包含 name、value_type、sheet_name、cell_reference；不确定标准时使用 record_only 并保留 standard_text。文件大小：{} 字节。",
-            bytes.len()
+            "分析 Excel 模板 {filename}。只返回 JSON：{{product_model: string|null, items: []}}。检测项必须包含 name、value_type、sheet_name、cell_reference；不确定标准或同一位置存在多套无法选择的标准时使用 record_only，并保留 standard_text；不要填写独立标准值。Excel 原件使用 hex 编码如下：{}",
+            hex::encode(bytes)
         );
         let response = self
             .http
@@ -124,7 +129,62 @@ impl TemplateParser for DeepSeekParser {
             .message
             .content
             .clone();
-        Ok(serde_json::from_str(&content)?)
+        let result: TemplateParseResult = serde_json::from_str(&content)?;
+        for item in &result.items {
+            crate::repo::validate_item(item).map_err(|e| anyhow::anyhow!(e))?;
+        }
+        Ok(result)
+    }
+}
+
+/// 解析任务处理器：原件只从对象存储读取，结果写入可覆盖的建议快照。
+pub struct TemplateParseProcessor {
+    pub repo: Arc<dyn Repo>,
+    pub storage: Arc<dyn ObjectStore>,
+    pub parser: Arc<dyn TemplateParser>,
+}
+
+#[async_trait]
+impl JobProcessor for TemplateParseProcessor {
+    async fn process(&self, job: &Job) -> anyhow::Result<JobOutcome> {
+        anyhow::ensure!(job.kind == "parse_template", "不支持的模板任务类型");
+        let template_id = job
+            .payload
+            .get("template_id")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| anyhow::anyhow!("解析任务缺少 template_id"))?;
+        let file = self
+            .repo
+            .template_file(template_id)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?
+            .ok_or_else(|| anyhow::anyhow!("模板 {template_id} 不存在"))?;
+        let bytes = self
+            .storage
+            .get(&file.object_key)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("模板原件不存在：{}", file.object_key))?;
+        match self.parser.parse(&file.filename, &bytes).await {
+            Ok(result) => {
+                self.repo
+                    .save_parse_suggestion(
+                        template_id,
+                        result.product_model.as_deref(),
+                        &result.items,
+                        result.source_text.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                Ok(JobOutcome::AwaitingConfirmation)
+            }
+            Err(error) => {
+                self.repo
+                    .save_parse_failure(template_id, &error.to_string())
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                Err(error)
+            }
+        }
     }
 }
 

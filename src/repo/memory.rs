@@ -4,8 +4,9 @@ use std::{
 };
 
 use super::{
-    Customer, DetectionItem, DetectionItemInput, ProductModel, Repo, RepoError, RepoResult,
-    TemplateFile, TemplateStatus, TemplateVersion, validate_item,
+    Customer, DetectionItem, DetectionItemInput, ParseSuggestionStatus, ProductModel, Repo,
+    RepoError, RepoResult, TemplateFile, TemplateParseSuggestion, TemplateStatus, TemplateVersion,
+    validate_item,
 };
 
 /// 内存实现：供测试注入，行为与 Postgres 实现保持一致。
@@ -23,6 +24,7 @@ struct Mem {
     customers: HashMap<i64, Customer>,
     product_models: HashMap<i64, MemProductModel>,
     templates: HashMap<i64, MemTemplate>,
+    parse_suggestions: HashMap<i64, TemplateParseSuggestion>,
 }
 
 struct MemTemplate {
@@ -314,6 +316,9 @@ impl Repo for InMemoryRepo {
                 "模板 {template_id} 尚未确认产品型号，不能生效"
             )));
         }
+        if template.items.is_empty() {
+            return Err(RepoError::conflict("模板至少需要一个检测项才能生效"));
+        }
         let model_id = template.product_model_id.expect("刚检查过型号");
         for other in mem.templates.values_mut() {
             if other.product_model_id == Some(model_id) && other.status == TemplateStatus::Active {
@@ -439,5 +444,63 @@ impl Repo for InMemoryRepo {
             .items
             .remove(&id);
         Ok(())
+    }
+
+    async fn save_parse_suggestion(
+        &self,
+        template_id: i64,
+        product_model: Option<&str>,
+        items: &[DetectionItemInput],
+        source_text: Option<&str>,
+    ) -> RepoResult<()> {
+        for item in items {
+            validate_item(item)?;
+        }
+        let mut mem = self.lock();
+        if !mem.templates.contains_key(&template_id) {
+            return Err(RepoError::not_found(format!("模板 {template_id}")));
+        }
+        mem.parse_suggestions.insert(
+            template_id,
+            TemplateParseSuggestion {
+                template_id,
+                status: ParseSuggestionStatus::Completed,
+                product_model: product_model.map(str::to_string),
+                items: items.to_vec(),
+                source_text: source_text.map(str::to_string),
+                error: None,
+            },
+        );
+        Ok(())
+    }
+
+    async fn save_parse_failure(&self, template_id: i64, error: &str) -> RepoResult<()> {
+        let mut mem = self.lock();
+        if !mem.templates.contains_key(&template_id) {
+            return Err(RepoError::not_found(format!("模板 {template_id}")));
+        }
+        mem.parse_suggestions.insert(
+            template_id,
+            TemplateParseSuggestion {
+                template_id,
+                status: ParseSuggestionStatus::Failed,
+                product_model: None,
+                items: Vec::new(),
+                source_text: None,
+                error: Some(error.to_string()),
+            },
+        );
+        Ok(())
+    }
+
+    async fn get_parse_suggestion(
+        &self,
+        template_id: i64,
+    ) -> RepoResult<Option<TemplateParseSuggestion>> {
+        let mem = self.lock();
+        if !mem.templates.contains_key(&template_id) {
+            return Err(RepoError::not_found(format!("模板 {template_id}")));
+        }
+        Ok(mem.parse_suggestions.get(&template_id).cloned())
     }
 }

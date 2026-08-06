@@ -1,8 +1,9 @@
 use sqlx::{PgPool, Row};
 
 use super::{
-    Customer, DetectionItem, DetectionItemInput, ItemType, ProductModel, Repo, RepoError,
-    RepoResult, TemplateFile, TemplateStatus, TemplateVersion, validate_item,
+    Customer, DetectionItem, DetectionItemInput, ItemType, ParseSuggestionStatus, ProductModel,
+    Repo, RepoError, RepoResult, TemplateFile, TemplateParseSuggestion, TemplateStatus,
+    TemplateVersion, validate_item,
 };
 
 fn item_type_name(value: ItemType) -> &'static str {
@@ -300,6 +301,16 @@ impl Repo for PgRepo {
 
     async fn activate(&self, template_id: i64) -> RepoResult<TemplateVersion> {
         let existing = self.get_template(template_id).await?;
+        let has_items = if existing.is_some() {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM template_items WHERE template_id=$1)",
+            )
+            .bind(template_id)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            false
+        };
         match existing {
             None => Err(RepoError::not_found(format!("模板 {template_id}"))),
             Some(t) if t.status != TemplateStatus::Pending => Err(RepoError::conflict(format!(
@@ -308,6 +319,7 @@ impl Repo for PgRepo {
             Some(t) if t.product_model.is_none() => Err(RepoError::conflict(format!(
                 "模板 {template_id} 尚未确认产品型号，不能生效"
             ))),
+            Some(_) if !has_items => Err(RepoError::conflict("模板至少需要一个检测项才能生效")),
             Some(_) => {
                 let mut tx = self.pool.begin().await?;
                 let model_id: Option<i64> = sqlx::query_scalar(
@@ -435,5 +447,79 @@ impl Repo for PgRepo {
             return Err(RepoError::not_found(format!("检测项 {id}")));
         }
         Ok(())
+    }
+
+    async fn save_parse_suggestion(
+        &self,
+        template_id: i64,
+        product_model: Option<&str>,
+        items: &[DetectionItemInput],
+        source_text: Option<&str>,
+    ) -> RepoResult<()> {
+        for item in items {
+            validate_item(item)?;
+        }
+        let items = serde_json::to_value(items).map_err(anyhow::Error::from)?;
+        sqlx::query(
+            "INSERT INTO template_parse_suggestions
+             (template_id, status, product_model, items, source_text, error)
+             VALUES ($1, 'completed', $2, $3, $4, NULL)
+             ON CONFLICT (template_id) DO UPDATE SET status='completed', product_model=$2,
+             items=$3, source_text=$4, error=NULL, updated_at=extract(epoch from now())::bigint",
+        )
+        .bind(template_id)
+        .bind(product_model)
+        .bind(items)
+        .bind(source_text)
+        .execute(&self.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        Ok(())
+    }
+
+    async fn save_parse_failure(&self, template_id: i64, error: &str) -> RepoResult<()> {
+        sqlx::query(
+            "INSERT INTO template_parse_suggestions
+             (template_id, status, items, error) VALUES ($1, 'failed', '[]'::jsonb, $2)
+             ON CONFLICT (template_id) DO UPDATE SET status='failed', items='[]'::jsonb,
+             error=$2, updated_at=extract(epoch from now())::bigint",
+        )
+        .bind(template_id)
+        .bind(error)
+        .execute(&self.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        Ok(())
+    }
+
+    async fn get_parse_suggestion(
+        &self,
+        template_id: i64,
+    ) -> RepoResult<Option<TemplateParseSuggestion>> {
+        let row = sqlx::query(
+            "SELECT status, product_model, items, source_text, error
+             FROM template_parse_suggestions WHERE template_id=$1",
+        )
+        .bind(template_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            let status: String = row.get("status");
+            let status = match status.as_str() {
+                "pending" => ParseSuggestionStatus::Pending,
+                "completed" => ParseSuggestionStatus::Completed,
+                "failed" => ParseSuggestionStatus::Failed,
+                _ => return Err(RepoError::Other(anyhow::anyhow!("未知解析状态"))),
+            };
+            Ok(TemplateParseSuggestion {
+                template_id,
+                status,
+                product_model: row.get("product_model"),
+                items: serde_json::from_value(row.get("items")).map_err(anyhow::Error::from)?,
+                source_text: row.get("source_text"),
+                error: row.get("error"),
+            })
+        })
+        .transpose()
     }
 }

@@ -14,3 +14,13 @@ CREATE TABLE template_items (
     UNIQUE (template_id, sheet_name, cell_reference)
 );
 CREATE INDEX template_items_template_idx ON template_items (template_id, id);
+
+CREATE TABLE template_parse_suggestions (
+    template_id BIGINT PRIMARY KEY REFERENCES report_templates(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'failed')),
+    product_model TEXT,
+    items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source_text TEXT,
+    error TEXT,
+    updated_at BIGINT NOT NULL DEFAULT extract(epoch from now())::bigint
+);

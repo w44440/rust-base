@@ -400,6 +400,7 @@ async fn activating_new_model_version_supersedes_old_one() {
         Some(json!({"name": "型号X"})),
     )
     .await;
+    add_item(&router, &key, first_id).await;
     send_json(
         router.clone(),
         "POST",
@@ -427,6 +428,7 @@ async fn activating_new_model_version_supersedes_old_one() {
     )
     .await;
     assert_eq!(confirmed["version"], 2);
+    add_item(&router, &key, second_id).await;
     send_json(
         router.clone(),
         "POST",
@@ -530,6 +532,35 @@ async fn confirm_model(router: &axum::Router, key: &common::TestKey, id: i64) {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["product_model"], "型号X-100");
+    let t = token(key, &[]);
+    let (status, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/items"),
+        Some(format!("Bearer {t}")),
+        Some(json!({
+            "name": "尺寸",
+            "value_type": "automatic",
+            "lower_bound": "0",
+            "upper_bound": "10",
+            "sheet_name": "Sheet1",
+            "cell_reference": "A1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+async fn add_item(router: &axum::Router, key: &common::TestKey, id: i64) {
+    let t = token(key, &[]);
+    let (status, _) = send_json(
+        router.clone(),
+        "POST",
+        &format!("/api/v1/templates/{id}/items"),
+        Some(format!("Bearer {t}")),
+        Some(json!({"name":"尺寸","value_type":"automatic","lower_bound":"0","upper_bound":"10","sheet_name":"Sheet1","cell_reference":"A1"})),
+    ).await;
+    assert_eq!(status, StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -627,6 +658,7 @@ async fn set_product_model_after_superseded_returns_conflict() {
         Some(json!({"name": "型号A"})),
     )
     .await;
+    add_item(&router, &key, first_id).await;
     send_json(
         router.clone(),
         "POST",
@@ -653,6 +685,7 @@ async fn set_product_model_after_superseded_returns_conflict() {
         Some(json!({"name": "型号A"})),
     )
     .await;
+    add_item(&router, &key, second_id).await;
     send_json(
         router.clone(),
         "POST",

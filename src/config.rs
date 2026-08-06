@@ -21,6 +21,9 @@ pub const CONFIG_KEYS: &[&str] = &[
     "RUSTFS_SECRET_KEY",
     "RUSTFS_REGION",
     "RUSTFS_PRESIGN_TTL_SECS",
+    "DEEPSEEK_ENDPOINT",
+    "DEEPSEEK_MODEL",
+    "DEEPSEEK_API_KEY",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +38,14 @@ pub struct Config {
     pub otel_enabled: bool,
     pub log_level: String,
     pub rustfs: RustfsConfig,
+    pub deepseek: DeepSeekConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepSeekConfig {
+    pub endpoint: String,
+    pub model: String,
+    pub api_key: String,
 }
 
 /// RustFS（S3 兼容）对象存储配置。四项必填缺失时进程启动明确失败。
@@ -111,6 +122,11 @@ impl Config {
                     .ok()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(300),
+            },
+            deepseek: DeepSeekConfig {
+                endpoint: env::var("DEEPSEEK_ENDPOINT").unwrap_or_default(),
+                model: env::var("DEEPSEEK_MODEL").unwrap_or_default(),
+                api_key: env::var("DEEPSEEK_API_KEY").unwrap_or_default(),
             },
         }
     }

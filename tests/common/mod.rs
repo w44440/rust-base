@@ -10,6 +10,7 @@ use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use qc_backend::auth::{KeyProvider, TokenValidator};
 use qc_backend::db::Pinger;
+use qc_backend::jobs::InMemoryJobQueue;
 use qc_backend::repo::Repo;
 use qc_backend::storage::InMemoryStore;
 use rsa::{
@@ -143,6 +144,7 @@ pub fn test_app(repo: Arc<dyn Repo>) -> (axum::Router, TestKey, Arc<InMemoryStor
         repo,
         storage: storage.clone(),
         presign_ttl: std::time::Duration::from_secs(300),
+        jobs: Arc::new(InMemoryJobQueue::default()),
     });
     (router, key, storage)
 }
