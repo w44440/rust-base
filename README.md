@@ -63,6 +63,43 @@ cp .env.example .env.test
 
 启动时会连接数据库、自动执行迁移并检查 S3 bucket。Logto 和 DeepSeek 只校验配置完整性，不在启动时发送外部请求。
 
+## 配置 Logto
+
+### 1. 创建 API Resource
+
+在 Logto Console 中打开 **API resources**，创建一个 API resource：
+
+- **名称**：填写项目名称，例如 `rust-base API`。
+- **标识符（API identifier）**：填写一个稳定的 URL 或 URI，例如 `https://rust-base.example.com/api`。
+
+这个标识符就是 JWT 的 `aud`（audience），需要与 `LOGTO_AUDIENCE` 完全一致。创建后不要随意修改；如果修改，必须同步更新服务配置以及客户端请求 token 时使用的 resource。
+
+### 2. 创建应用
+
+在 **Applications** 中创建与前端类型匹配的应用（例如 SPA、传统 Web 或 Mobile）。在应用设置中允许它访问刚才创建的 API resource，并按需要配置 redirect URI、退出登录 URI 和允许的 origin。
+
+如果只想用脚本或后端服务调用 API，也可以创建 Machine-to-machine application，并授予它访问该 API resource 所需的权限。
+
+### 3. 填写环境变量
+
+将 `.env.example` 复制为 `.env`，填写 Logto 租户的 OIDC issuer 和 API resource 标识符：
+
+```dotenv
+LOGTO_ISSUER=https://<你的租户>.logto.app/oidc
+LOGTO_JWKS_URI=
+LOGTO_AUDIENCE=https://rust-base.example.com/api
+```
+
+`LOGTO_ISSUER` 必须与 Logto 签发 token 中的 `iss` 完全一致。`LOGTO_JWKS_URI` 通常留空，服务会自动使用 `${LOGTO_ISSUER}/jwks`；只有在使用代理或自定义 JWKS 地址时才需要显式填写。
+
+启动服务后，客户端需要请求目标为该 API resource 的 access token，并在 API 请求中携带：
+
+```http
+Authorization: Bearer <access_token>
+```
+
+服务会校验 token 的签名、issuer、audience 和有效期。当前模板不限制具体 scope 或 role；业务项目可以在此基础上增加权限校验。
+
 ## 使用 `mc` 创建 S3 bucket
 
 ```bash
