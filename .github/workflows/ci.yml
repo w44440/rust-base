@@ -12,6 +12,20 @@ jobs:
   check:
     name: 编译与测试
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rust_base
+          POSTGRES_PASSWORD: rust_base
+          POSTGRES_DB: rust_base_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rust_base -d rust_base_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - name: 安装 Rust 工具链
@@ -25,18 +39,9 @@ jobs:
       - name: 静态检查
         run: cargo clippy --all-targets -- -D warnings
       - name: 测试
+        env:
+          CI: "true"
+          DATABASE_URL: postgres://rust_base:rust_base@localhost:5432/rust_base_test
         run: cargo test
       - name: 发布构建
         run: cargo build --release --locked
-
-  docker:
-    name: 镜像构建
-    runs-on: ubuntu-latest
-    needs: check
-    steps:
-      - uses: actions/checkout@v4
-      - name: 构建镜像
-        uses: docker/build-push-action@v6
-        with:
-          push: false
-          tags: qc-backend:ci

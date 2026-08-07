@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use axum::{
     Extension, Json, Router,
@@ -16,8 +16,7 @@ use utoipa::OpenApi;
 use crate::{
     auth::{AuthUser, TokenValidator, require_auth},
     db::Pinger,
-    jobs::JobQueue,
-    repo::Repo,
+    deepseek::DeepSeekClient,
     storage::ObjectStore,
 };
 
@@ -25,28 +24,18 @@ use crate::{
 pub struct AppState {
     pub pinger: Arc<dyn Pinger>,
     pub auth: Arc<TokenValidator>,
-    pub repo: Arc<dyn Repo>,
     pub storage: Arc<dyn ObjectStore>,
-    /// 下载地址的预签名有效期。
-    pub presign_ttl: Duration,
-    pub jobs: Arc<dyn JobQueue>,
+    pub deepseek: Arc<DeepSeekClient>,
 }
 
 pub fn build_router(state: AppState) -> Router {
-    // /api/v1 整层挂认证中间件，新增 API 路由自动受保护，无需逐 handler 处理。
     let api = Router::new()
         .route("/whoami", get(whoami))
-        .route(
-            "/product-models",
-            get(crate::templates::list_product_models),
-        )
-        .nest("/customers", crate::customers::router())
-        .nest("/templates", crate::templates::router())
-        .nest("/template-workbooks", crate::workbooks::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/openapi.json", get(openapi_json))
         .nest("/api/v1", api)
         .layer(
@@ -58,35 +47,60 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// 公开提供给 AI、代码生成器和前端读取的 OpenAPI JSON 合约。
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(crate::openapi::ApiDoc::openapi())
 }
 
-/// 健康检查：探活不要求认证，容器编排与负载均衡直接调用。
 #[utoipa::path(
     get, path = "/healthz", tag = "系统",
-    responses((status = 200, body = crate::openapi::HealthResponse), (status = 503, body = crate::openapi::HealthResponse))
+    responses((status = 200, body = crate::openapi::HealthResponse))
 )]
-pub(crate) async fn healthz(State(state): State<AppState>) -> Response {
-    match state.pinger.ping().await {
-        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "db": "up" }))).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "数据库健康检查失败");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "status": "degraded", "db": "down" })),
-            )
-                .into_response()
-        }
-    }
+pub(crate) async fn healthz() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
 }
 
-/// 受保护接口示例：认证中间件校验通过后从请求扩展取得用户身份。
+#[utoipa::path(
+    get, path = "/readyz", tag = "系统",
+    responses(
+        (status = 200, body = crate::openapi::ReadinessResponse),
+        (status = 503, body = crate::openapi::ReadinessResponse)
+    )
+)]
+pub(crate) async fn readyz(State(state): State<AppState>) -> Response {
+    let (database, s3) = tokio::join!(state.pinger.ping(), state.storage.check_bucket());
+    let db_status = if database.is_ok() { "up" } else { "down" };
+    let s3_status = if s3.is_ok() { "up" } else { "down" };
+
+    if let Err(error) = database {
+        tracing::error!(%error, "数据库就绪检查失败");
+    }
+    if let Err(error) = s3 {
+        tracing::error!(%error, "S3 就绪检查失败");
+    }
+
+    let status = if db_status == "up" && s3_status == "up" {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({
+            "status": if status == StatusCode::OK { "ready" } else { "not_ready" },
+            "database": db_status,
+            "s3": s3_status,
+        })),
+    )
+        .into_response()
+}
+
 #[utoipa::path(
     get, path = "/api/v1/whoami", tag = "系统",
     security(("bearer_auth" = [])),
-    responses((status = 200, body = crate::openapi::WhoAmIResponse), (status = 401, body = crate::openapi::ApiErrorResponse))
+    responses(
+        (status = 200, body = crate::openapi::WhoAmIResponse),
+        (status = 401, body = crate::openapi::ApiErrorResponse)
+    )
 )]
 pub(crate) async fn whoami(Extension(user): Extension<AuthUser>) -> Json<serde_json::Value> {
     Json(json!({

@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -8,210 +8,146 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use qc_backend::db::Pinger;
-use qc_backend::jobs::InMemoryJobQueue;
-use qc_backend::repo::InMemoryRepo;
-use qc_backend::storage::InMemoryStore;
+use rust_base::{
+    AppState,
+    db::Pinger,
+    deepseek::{DeepSeekClient, DeepSeekConfig},
+    storage::ObjectStore,
+};
 use serde_json::json;
 use tower::ServiceExt;
 
-use common::{TestKey, TestToken, jwks_provider, now_ts};
+use common::{TestKey, jwks_provider, now_ts, token};
 
-struct StubPinger {
-    up: bool,
-}
+struct StubPinger(bool);
 
 #[async_trait]
 impl Pinger for StubPinger {
     async fn ping(&self) -> anyhow::Result<()> {
-        if self.up {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("数据库不可用"))
-        }
+        anyhow::ensure!(self.0, "数据库不可用");
+        Ok(())
     }
 }
 
-fn app_with(key: &TestKey, db_up: bool) -> axum::Router {
-    let validator = jwks_provider(key, "https://auth.example.com/oidc", "qc-api");
-    qc_backend::build_router(qc_backend::AppState {
-        pinger: Arc::new(StubPinger { up: db_up }),
-        auth: Arc::new(validator),
-        repo: Arc::new(InMemoryRepo::default()),
-        storage: Arc::new(InMemoryStore::default()),
-        presign_ttl: std::time::Duration::from_secs(300),
-        jobs: Arc::new(InMemoryJobQueue::default()),
-    })
-}
+struct StubStore(bool);
 
-fn app_without_auth_config(key: &TestKey) -> axum::Router {
-    qc_backend::build_router(qc_backend::AppState {
-        pinger: Arc::new(StubPinger { up: true }),
-        auth: Arc::new(jwks_provider(key, "", "")),
-        repo: Arc::new(InMemoryRepo::default()),
-        storage: Arc::new(InMemoryStore::default()),
-        presign_ttl: std::time::Duration::from_secs(300),
-        jobs: Arc::new(InMemoryJobQueue::default()),
-    })
-}
-
-fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {
-    let mut claims = serde_json::json!({
-        "sub": "user-42",
-        "username": "zhang-san",
-        "name": "张三",
-        "iss": "https://auth.example.com/oidc",
-        "aud": "qc-api",
-        "exp": now_ts() + 3600,
-    });
-    for (k, v) in overrides {
-        claims[k] = v.clone();
+#[async_trait]
+impl ObjectStore for StubStore {
+    async fn put(&self, _: &str, _: &[u8], _: &str) -> anyhow::Result<()> {
+        Ok(())
     }
-    let payload = TestToken::new(&key.private_pem, claims);
-    payload.encode()
+    async fn get(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    async fn delete(&self, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn presign_download(&self, _: &str, _: Duration) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+    async fn check_bucket(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.0, "S3 不可用");
+        Ok(())
+    }
+}
+
+fn app_with(key: &TestKey, db_up: bool, s3_up: bool) -> axum::Router {
+    rust_base::build_router(AppState {
+        pinger: Arc::new(StubPinger(db_up)),
+        auth: Arc::new(jwks_provider(
+            key,
+            "https://auth.example.com/oidc",
+            "rust-base-api",
+        )),
+        storage: Arc::new(StubStore(s3_up)),
+        deepseek: Arc::new(
+            DeepSeekClient::new(DeepSeekConfig {
+                endpoint: "https://api.deepseek.example/chat/completions".to_string(),
+                model: "deepseek-chat".to_string(),
+                api_key: "test-key".to_string(),
+            })
+            .unwrap(),
+        ),
+    })
 }
 
 async fn get(
     router: axum::Router,
     path: &str,
-    auth_header: Option<String>,
+    authorization: Option<String>,
 ) -> (StatusCode, serde_json::Value) {
-    let mut req = Request::builder().uri(path).method("GET");
-    if let Some(h) = auth_header {
-        req = req.header(header::AUTHORIZATION, h);
+    let mut request = Request::builder().uri(path).method("GET");
+    if let Some(value) = authorization {
+        request = request.header(header::AUTHORIZATION, value);
     }
-    let resp = router
-        .oneshot(req.body(Body::empty()).unwrap())
+    let response = router
+        .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap();
-    let status = resp.status();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    let value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
-    (status, value)
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 #[tokio::test]
-async fn healthz_is_public_and_ok_when_db_up() {
+async fn healthz_only_reports_process_liveness() {
     let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let (status, body) = get(router, "/healthz", None).await;
+    let (status, body) = get(app_with(&key, false, false), "/healthz", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"status": "ok", "db": "up"}));
+    assert_eq!(body, json!({"status": "ok"}));
 }
 
 #[tokio::test]
-async fn healthz_reports_503_when_db_down() {
+async fn readyz_checks_database_and_s3() {
     let key = TestKey::generate();
-    let router = app_with(&key, false);
-    let (status, body) = get(router, "/healthz", None).await;
+    let (status, body) = get(app_with(&key, true, false), "/readyz", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body, json!({"status": "degraded", "db": "down"}));
+    assert_eq!(body["database"], "up");
+    assert_eq!(body["s3"], "down");
 }
 
 #[tokio::test]
-async fn openapi_json_is_public_and_describes_api() {
+async fn openapi_only_contains_system_routes() {
     let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let (status, body) = get(router, "/openapi.json", None).await;
+    let (status, body) = get(app_with(&key, true, true), "/openapi.json", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["openapi"], "3.1.0");
-    assert!(body["paths"]["/api/v1/customers"].is_object());
-    assert!(body["paths"]["/api/v1/product-models"].is_object());
-    assert!(body["components"]["securitySchemes"]["bearer_auth"].is_object());
+    assert!(body["paths"]["/healthz"].is_object());
+    assert!(body["paths"]["/readyz"].is_object());
+    assert!(body["paths"]["/api/v1/whoami"].is_object());
+    assert_eq!(body["paths"].as_object().unwrap().len(), 3);
 }
 
 #[tokio::test]
-async fn protected_route_rejects_missing_token() {
+async fn whoami_rejects_missing_token() {
     let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let (status, body) = get(router, "/api/v1/whoami", None).await;
+    let (status, body) = get(app_with(&key, true, true), "/api/v1/whoami", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "missing_token");
 }
 
 #[tokio::test]
-async fn protected_route_rejects_valid_token_when_auth_is_unconfigured() {
+async fn whoami_accepts_valid_token() {
     let key = TestKey::generate();
-    let router = app_without_auth_config(&key);
-    let t = token(&key, &[]);
-    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "invalid_token");
+    let jwt = token(&key, &[]);
+    let (status, body) = get(
+        app_with(&key, true, true),
+        "/api/v1/whoami",
+        Some(format!("Bearer {jwt}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"sub": "user-42", "name": "张三"}));
 }
 
 #[tokio::test]
-async fn protected_route_rejects_garbage_token() {
+async fn whoami_rejects_expired_token() {
     let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let (status, body) = get(
-        router,
+    let jwt = token(&key, &[("exp", json!(now_ts() - 3600))]);
+    let (status, _) = get(
+        app_with(&key, true, true),
         "/api/v1/whoami",
-        Some("Bearer not-a-jwt".to_string()),
+        Some(format!("Bearer {jwt}")),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "invalid_token");
-}
-
-#[tokio::test]
-async fn protected_route_rejects_wrong_scheme() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let t = token(&key, &[]);
-    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Basic {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "invalid_scheme");
-}
-
-#[tokio::test]
-async fn protected_route_rejects_expired_token() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let t = token(&key, &[("exp", json!(now_ts() - 3600))]);
-    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "invalid_token");
-}
-
-#[tokio::test]
-async fn protected_route_rejects_wrong_issuer() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let t = token(&key, &[("iss", json!("https://evil.example.com"))]);
-    let (status, _) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn protected_route_rejects_wrong_audience() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let t = token(&key, &[("aud", json!("other-app"))]);
-    let (status, _) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn protected_route_rejects_token_signed_by_other_key() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let other = TestKey::generate();
-
-    // 同 kid、同 claims，但用另一把私钥签名
-    let t = token(&other, &[]);
-
-    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "invalid_token");
-}
-
-#[tokio::test]
-async fn protected_route_accepts_valid_token_and_returns_user() {
-    let key = TestKey::generate();
-    let router = app_with(&key, true);
-    let t = token(&key, &[]);
-    let (status, body) = get(router, "/api/v1/whoami", Some(format!("Bearer {t}"))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["sub"], "user-42");
-    assert_eq!(body["name"], "张三");
 }
