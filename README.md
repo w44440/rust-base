@@ -1,14 +1,26 @@
 # rust-base
 
-`rust-base` 是一个可直接运行的 GitHub Rust Web 服务模板。它预置 Axum、Postgres/sqlx、Logto JWT、S3-compatible 对象存储、DeepSeek、OpenAPI、OTLP 遥测和 CI，但不包含任何业务领域、业务接口或业务表。
+`rust-base` 是一个通过 `cargo-generate` 创建的 Rust Web 服务模板。它预置 Axum、Postgres/sqlx、Logto JWT、S3-compatible 对象存储、DeepSeek、OpenAPI、OTLP 遥测和 CI，但不包含任何业务领域、业务接口或业务表。
 
 ## 从模板创建项目
 
-1. 在 GitHub 仓库设置中启用 **Template repository**。
-2. 使用 **Use this template** 创建新仓库。
-3. 全局替换 `rust-base`、`rust_base` 和 `rust-base-api` 为新项目名称。
-4. 替换 `migrations/0001_create_migration_probe.sql` 为项目的第一条真实迁移。
-5. 第一个业务术语确定后创建 `CONTEXT.md`；需要记录难以逆转的架构取舍时继续添加 ADR。
+1. 安装 `cargo-generate`：
+
+   ```bash
+   cargo install cargo-generate --locked
+   ```
+
+2. 从模板生成项目，`--name` 同时决定目录名和 Cargo 包名：
+
+   ```bash
+   cargo generate --git https://github.com/w44440/rust-base.git --name my-service
+   cd my-service
+   ```
+
+   `cargo-generate` 会把 Cargo 包名设为 `my-service`，并在 Rust 代码中使用合法的 crate 名 `my_service`。Logto audience、S3 bucket、数据库和 OTEL 服务名仍由环境配置决定，不会根据包名自动替换。
+
+3. 替换 `migrations/0001_create_migration_probe.sql` 为项目的第一条真实迁移。
+4. 第一个业务术语确定后创建 `CONTEXT.md`；需要记录难以逆转的架构取舍时继续添加 ADR。
 
 ## 前置依赖
 
@@ -177,4 +189,4 @@ cargo build --release --locked
 - `migrations/`：sqlx 迁移
 - `docs/adr/`：架构决策记录
 
-模板定位与边界见 [ADR 0001](docs/adr/0001-repository-is-a-github-template.md)。
+模板定位与边界见 [ADR 0001](docs/adr/0001-repository-is-a-project-template.md)。

@@ -8,7 +8,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use rust_base::{
+use {{crate_name}}::{
     AppState,
     db::Pinger,
     deepseek::{DeepSeekClient, DeepSeekConfig},
@@ -17,7 +17,7 @@ use rust_base::{
 use serde_json::json;
 use tower::ServiceExt;
 
-use common::{TestKey, jwks_provider, now_ts, token};
+use common::{TEST_AUDIENCE, TestKey, jwks_provider, now_ts, token};
 
 struct StubPinger(bool);
 
@@ -52,12 +52,12 @@ impl ObjectStore for StubStore {
 }
 
 fn app_with(key: &TestKey, db_up: bool, s3_up: bool) -> axum::Router {
-    rust_base::build_router(AppState {
+    {{crate_name}}::build_router(AppState {
         pinger: Arc::new(StubPinger(db_up)),
         auth: Arc::new(jwks_provider(
             key,
             "https://auth.example.com/oidc",
-            "rust-base-api",
+            TEST_AUDIENCE,
         )),
         storage: Arc::new(StubStore(s3_up)),
         deepseek: Arc::new(

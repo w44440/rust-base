@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use rust_base::{
+use {{crate_name}}::{
     app::AppState,
     auth::{RemoteJwks, TokenValidator},
     config::Config,
@@ -45,16 +45,16 @@ async fn main() -> anyhow::Result<()> {
         deepseek,
     };
 
-    let app = rust_base::build_router(state);
+    let app = {{crate_name}}::build_router(state);
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("监听 {addr} 失败"))?;
-    tracing::info!(addr, "rust-base 已启动");
+    tracing::info!(addr, "服务已启动");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    tracing::info!("rust-base 已停止");
+    tracing::info!("服务已停止");
     Ok(())
 }
 

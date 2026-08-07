@@ -4,8 +4,6 @@ use utoipa::{Modify, OpenApi};
 #[derive(OpenApi)]
 #[openapi(
     info(
-        title = "rust-base API",
-        version = "0.1.0",
         description = "Rust Web 服务模板的系统接口。"
     ),
     servers((url = "/")),

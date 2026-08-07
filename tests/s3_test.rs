@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use rust_base::storage::{ObjectStore, S3Config, S3Store};
+use {{crate_name}}::storage::{ObjectStore, S3Config, S3Store};
 
 /// 需要本地 RustFS 和 `.env.test`，默认不参与 `cargo test`。
 #[tokio::test]
@@ -32,7 +32,7 @@ async fn s3_store_roundtrips_an_object() {
         .expect("系统时间早于 Unix epoch")
         .as_nanos();
     let key = format!("test/s3-integration-{timestamp}");
-    let data = b"rust-base s3 integration test";
+    let data = b"s3 integration test payload";
 
     store
         .put(&key, data, "text/plain")

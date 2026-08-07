@@ -206,7 +206,7 @@ mod tests {
     fn builds_path_style_s3_store() {
         S3Store::new(&S3Config {
             endpoint: "http://localhost:9000".to_string(),
-            bucket: "rust-base".to_string(),
+            bucket: "test-bucket".to_string(),
             access_key: "access".to_string(),
             secret_key: "secret".to_string(),
             region: "us-east-1".to_string(),

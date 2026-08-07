@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use {{crate_name}}::auth::{KeyProvider, TokenValidator};
 use rsa::{
     RsaPrivateKey, RsaPublicKey,
     pkcs1::{EncodeRsaPrivateKey, LineEnding},
     rand_core::OsRng,
     traits::PublicKeyParts,
 };
-use rust_base::auth::{KeyProvider, TokenValidator};
+
+pub const TEST_AUDIENCE: &str = "test-api";
 
 #[derive(Clone)]
 pub struct PublicJwk {
@@ -69,7 +71,7 @@ pub fn token(key: &TestKey, overrides: &[(&str, serde_json::Value)]) -> String {
         "username": "zhang-san",
         "name": "张三",
         "iss": "https://auth.example.com/oidc",
-        "aud": "rust-base-api",
+        "aud": TEST_AUDIENCE,
         "exp": now_ts() + 3600,
     });
     for (key, value) in overrides {

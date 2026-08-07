@@ -63,7 +63,7 @@ pub fn init(config: &Config) -> anyhow::Result<TelemetryGuard> {
                 .context("构建 OTLP span 导出器失败")?,
         )
         .build();
-    let tracer = tracer_provider.tracer("rust-base");
+    let tracer = tracer_provider.tracer(env!("CARGO_PKG_NAME"));
 
     let logger_provider = SdkLoggerProvider::builder()
         .with_batch_exporter(

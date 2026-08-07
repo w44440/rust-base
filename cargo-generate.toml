@@ -1,0 +1,16 @@
+[template]
+include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/main.rs",
+    "tests/auth_test.rs",
+    "tests/common/mod.rs",
+    "tests/s3_test.rs",
+]
+ignore = [
+    ".env",
+    ".env.test",
+    ".scratch",
+    "cargo-generate.toml",
+    "target",
+]

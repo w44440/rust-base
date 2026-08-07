@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  TEMPLATE_PROJECT_NAME: template-smoke
 
 jobs:
   check:
@@ -28,20 +29,39 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - name: 从模板生成检查项目
+        if: ${{ hashFiles('cargo-generate.toml') != '' }}
+        uses: cargo-generate/cargo-generate-action@latest
+        with:
+          name: ${{ env.TEMPLATE_PROJECT_NAME }}
+      - name: 确定检查目录
+        id: project
+        shell: bash
+        run: |
+          if [[ -d "$TEMPLATE_PROJECT_NAME" ]]; then
+            mv "$TEMPLATE_PROJECT_NAME" "$RUNNER_TEMP/"
+            project_dir="$RUNNER_TEMP/$TEMPLATE_PROJECT_NAME"
+          else
+            project_dir="$GITHUB_WORKSPACE"
+          fi
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "dir=$project_dir" >> "$GITHUB_OUTPUT"
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: 缓存 cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.project.outputs.dir }}
       - name: 格式检查
-        run: cargo fmt --check
+        run: cargo fmt --manifest-path "$PROJECT_DIR/Cargo.toml" --check
       - name: 静态检查
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --manifest-path "$PROJECT_DIR/Cargo.toml" --all-targets -- -D warnings
       - name: 测试
         env:
           CI: "true"
           DATABASE_URL: postgres://rust_base:rust_base@localhost:5432/rust_base_test
-        run: cargo test
+        run: cargo test --manifest-path "$PROJECT_DIR/Cargo.toml"
       - name: 发布构建
-        run: cargo build --release --locked
+        run: cargo build --manifest-path "$PROJECT_DIR/Cargo.toml" --release --locked
