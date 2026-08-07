@@ -102,6 +102,18 @@ Authorization: Bearer <access_token>
 
 ## 通过 APISIX 暴露 API
 
+### 前端、APISIX 与后端的关系
+
+三者使用同一个 Logto 租户，但承担不同角色：
+
+| 项目 | 作用 | 对应配置 |
+| --- | --- | --- |
+| 前端 Application | 登录并申请访问 API 的 access token | 前端自己的 Application 配置 |
+| APISIX Application | 让 APISIX 作为 OIDC 客户端接入 Logto | `client_id` / `client_secret` |
+| API Resource | 表示这个 token 要访问哪个 API，决定 JWT 的 `aud` | 后端的 `LOGTO_AUDIENCE` |
+
+请求使用同一个 access token：前端申请 token，APISIX 先校验并转发，Rust 后端再使用相同的 issuer、JWKS 和 audience 校验。APISIX Application 的 `client_id` 不等于 API Resource，也不等于后端的 `LOGTO_AUDIENCE`。
+
 生产环境中，Rust 服务可以只监听内网地址，由 APISIX 作为唯一的对外入口：
 
 ```text
