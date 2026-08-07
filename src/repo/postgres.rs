@@ -289,7 +289,7 @@ impl Repo for PgRepo {
         let row = sqlx::query(
             "SELECT t.customer_id, t.status, c.product_model_id
              FROM report_templates t LEFT JOIN template_candidates c ON c.template_id=t.id
-             WHERE t.id=$1 FOR UPDATE",
+             WHERE t.id=$1 FOR UPDATE OF t",
         )
         .bind(template_id)
         .fetch_optional(&mut *tx)

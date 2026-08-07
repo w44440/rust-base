@@ -31,3 +31,8 @@ SELECT dblink_exec(
            format('CREATE DATABASE %I OWNER %I', 'qc_go_test', 'qc')
        )
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'qc_go_test');
+
+-- PostgreSQL 默认 public schema 可能仍归 postgres 所有；测试需要能够重置
+-- 自己的 schema，因此显式交给应用角色。
+SELECT dblink_exec('dbname=qc_go', 'ALTER SCHEMA public OWNER TO qc');
+SELECT dblink_exec('dbname=qc_go_test', 'ALTER SCHEMA public OWNER TO qc');

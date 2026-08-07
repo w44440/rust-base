@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use qc_backend::repo::{PgRepo, Repo, RepoError, TemplateFile, TemplateStatus};
+use qc_backend::repo::{
+    DetectionItemInput, ItemType, PgRepo, Repo, RepoError, TemplateFile, TemplateStatus,
+};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::Mutex;
@@ -149,6 +151,23 @@ async fn product_model_reused_per_customer_and_locked_after_activate() {
         .expect("同客户同型号复用");
     assert_eq!(v2_with_model.product_model.as_deref(), Some("型号X-100"));
 
+    repo.create_item(
+        v1.id,
+        &DetectionItemInput {
+            name: "尺寸".into(),
+            unit: None,
+            measuring_tool: None,
+            value_type: ItemType::Automatic,
+            lower_bound: Some("0".into()),
+            upper_bound: Some("10".into()),
+            standard_text: None,
+            sheet_name: "Sheet1".into(),
+            cell_reference: "A1".into(),
+        },
+    )
+    .await
+    .expect("创建检测项");
+
     let activated = repo.activate(v1.id).await.expect("激活");
     assert_eq!(activated.status, TemplateStatus::Active);
 
@@ -182,6 +201,22 @@ async fn activate_requires_product_model_and_is_idempotent_guarded() {
     repo.set_product_model(v1.id, "型号X-100")
         .await
         .expect("设置型号");
+    repo.create_item(
+        v1.id,
+        &DetectionItemInput {
+            name: "尺寸".into(),
+            unit: None,
+            measuring_tool: None,
+            value_type: ItemType::Automatic,
+            lower_bound: Some("0".into()),
+            upper_bound: Some("10".into()),
+            standard_text: None,
+            sheet_name: "Sheet1".into(),
+            cell_reference: "A1".into(),
+        },
+    )
+    .await
+    .expect("创建检测项");
     let activated = repo.activate(v1.id).await.expect("激活");
     assert_eq!(activated.status, TemplateStatus::Active);
 
