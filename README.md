@@ -100,6 +100,30 @@ Authorization: Bearer <access_token>
 
 服务会校验 token 的签名、issuer、audience 和有效期。当前模板不限制具体 scope 或 role；业务项目可以在此基础上增加权限校验。
 
+## 通过 APISIX 暴露 API
+
+生产环境中，Rust 服务可以只监听内网地址，由 APISIX 作为唯一的对外入口：
+
+```text
+客户端 ── Bearer token ──> APISIX ── Authorization ──> Rust 后端
+                              │                         │
+                              └─ 可选的第一层校验         └─ 后端最终校验
+```
+
+当前后端需要收到原始的 `Authorization: Bearer <access_token>` 请求头。APISIX 的 upstream 指向 Rust 服务的内网地址，并且必须透传该请求头，不能改成只传递未经保护的用户身份请求头。
+
+后端的 Logto 配置应与 APISIX 使用相同的值：
+
+```dotenv
+# APISIX 与 Rust 后端保持一致
+LOGTO_ISSUER=https://<你的租户>.logto.app/oidc
+LOGTO_AUDIENCE=<Logto API Resource Identifier>
+```
+
+如果 APISIX 只做反向代理，它不需要理解 Logto 配置，JWT 由后端校验。如果 APISIX 同时启用了 JWT/OIDC 鉴权插件，则 APISIX 也应使用相同的 issuer、JWKS 和 audience；后端仍保留独立校验，形成两层防护。
+
+建议通过同一个 Secret 或配置中心向 APISIX 和 Rust 后端注入 `LOGTO_ISSUER`、`LOGTO_AUDIENCE` 和 JWKS 地址，避免两边配置漂移。后端不应直接暴露公网，只允许 APISIX 访问其监听端口。
+
 ## 使用 `mc` 创建 S3 bucket
 
 ```bash
