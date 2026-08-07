@@ -19,6 +19,8 @@ use utoipa::{Modify, OpenApi};
         crate::templates::list_items, crate::templates::create_item,
         crate::templates::update_item, crate::templates::delete_item,
         crate::templates::list_product_models,
+        crate::workbooks::upload_workbook, crate::workbooks::list_candidates,
+        crate::workbooks::create_templates, crate::workbooks::preview, crate::workbooks::download,
         crate::app::healthz, crate::app::whoami
     ),
     components(schemas(
@@ -28,6 +30,10 @@ use utoipa::{Modify, OpenApi};
         crate::templates::DownloadUrl,
         crate::repo::DetectionItem, crate::repo::DetectionItemInput, crate::repo::ItemType,
         crate::repo::TemplateParseSuggestion, crate::repo::ParseSuggestionStatus,
+        crate::repo::TemplateWorkbook, crate::repo::TemplateCandidate, crate::repo::CandidateStatus,
+        crate::repo::CandidatePreview, crate::repo::CandidateCell, crate::repo::TemplateFile,
+        crate::workbooks::WorkbookUploadResponse, crate::workbooks::CreateTemplatesPayload,
+        crate::workbooks::CreateCandidate, crate::workbooks::CreateResult,
         UploadTemplateRequest, ApiErrorResponse, HealthResponse, WhoAmIResponse
     )),
     modifiers(&SecurityAddon)

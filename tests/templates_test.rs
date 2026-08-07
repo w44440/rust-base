@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{send_json, send_upload, test_app, token};
-use qc_backend::repo::InMemoryRepo;
+use qc_backend::repo::{CandidateStatus, InMemoryRepo, Repo, TemplateCandidate, TemplateFile};
 use qc_backend::storage::{InMemoryStore, ObjectStore};
 use serde_json::json;
 
@@ -40,6 +40,57 @@ async fn upload_requires_auth() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "missing_token");
+}
+
+#[tokio::test]
+async fn candidate_persists_confirmed_product_model_separately_from_hint() {
+    let repo = InMemoryRepo::default();
+    let customer = repo.create_customer("客户A").await.expect("创建客户");
+    let workbook = repo
+        .create_workbook(
+            customer.id,
+            &TemplateFile {
+                object_key: "workbooks/test".into(),
+                filename: "模板.xlsx".into(),
+                media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    .into(),
+                size_bytes: 10,
+                checksum_sha256: "workbook-sha".into(),
+            },
+        )
+        .await
+        .expect("创建工作簿");
+    let candidate = repo
+        .create_candidate(&TemplateCandidate {
+            id: 0,
+            workbook_id: workbook.id,
+            customer_id: customer.id,
+            sheet_name: "Sheet1".into(),
+            ordinal: 0,
+            status: CandidateStatus::Completed,
+            error: None,
+            product_model_hint: Some("Sheet1".into()),
+            product_model_id: Some(42),
+            template_id: None,
+            file: TemplateFile {
+                object_key: "templates/candidates/test".into(),
+                filename: "模板-Sheet1.xlsx".into(),
+                media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    .into(),
+                size_bytes: 10,
+                checksum_sha256: "candidate-sha".into(),
+            },
+        })
+        .await
+        .expect("创建候选");
+
+    let stored = repo
+        .get_candidate(candidate.id)
+        .await
+        .expect("读取候选")
+        .expect("候选存在");
+    assert_eq!(stored.product_model_hint.as_deref(), Some("Sheet1"));
+    assert_eq!(stored.product_model_id, Some(42));
 }
 
 #[tokio::test]

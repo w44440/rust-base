@@ -220,11 +220,11 @@ pub(crate) async fn list(
 /// 短时下载地址：URL、到期时间与文件元数据。
 #[derive(Serialize, utoipa::ToSchema)]
 pub(crate) struct DownloadUrl {
-    url: String,
-    expires_at: i64,
-    filename: String,
-    media_type: String,
-    size_bytes: i64,
+    pub(crate) url: String,
+    pub(crate) expires_at: i64,
+    pub(crate) filename: String,
+    pub(crate) media_type: String,
+    pub(crate) size_bytes: i64,
 }
 
 /// 签发 Excel 原件的短时下载 URL；对象不公开，须先通过 API 鉴权。

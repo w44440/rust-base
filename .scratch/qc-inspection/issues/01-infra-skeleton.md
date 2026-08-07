@@ -1,12 +1,13 @@
 # 01 — 基础设施骨架
 
-**What to build:** 系统在 Docker 中跑起来，请求能过认证、日志能采到、健康可探活。Rust 后端 (axum) + Postgres 由 docker compose 拉起；所有 API 校验 Logto 签发的 JWT；应用日志与追踪经 OpenTelemetry OTLP 送到 Observe；提供健康检查接口；CI 保证构建通过。
+**What to build:** Rust/axum 后端、Postgres、Logto JWT 认证、OTLP 遥测、健康检查、Docker Compose 与 CI 基础设施。所有业务接口只要求有效身份，不设计管理员、测量人员或归档人员等业务角色。
 
-**Blocked by:** None — can start immediately
+**Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** completed
 
-- [ ] docker compose 一键启动后端与数据库，健康检查接口返回正常
-- [ ] 未带有效 Logto token 的请求被拒绝，带 token 的请求放行
-- [ ] 请求日志/错误日志通过 OTLP 到达 Observe 平台可查询
-- [ ] CI 流水线完成编译与测试，产物可打镜像
+- [x] Docker Compose 可启动后端与 Postgres，健康检查同时验证服务与数据库
+- [x] 除健康检查外的 API 均验证 Logto JWT，未配置认证时默认拒绝请求
+- [x] 日志与追踪支持通过 OTLP 导出，进程退出前冲刷遥测数据
+- [x] CI 执行格式、静态检查、测试与 release 构建，Docker 镜像可构建
+- [x] 所有已认证用户拥有相同业务权限，不实现角色授权

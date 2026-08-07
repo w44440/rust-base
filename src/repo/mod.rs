@@ -28,7 +28,7 @@ pub struct Customer {
 }
 
 /// 模板 Excel 原件的文件元数据：内容在对象存储中，数据库只保存索引。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct TemplateFile {
     pub object_key: String,
     pub filename: String,
@@ -38,9 +38,61 @@ pub struct TemplateFile {
 }
 
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct TemplateWorkbook {
+    pub id: i64,
+    pub customer_id: i64,
+    pub filename: String,
+    pub media_type: String,
+    pub size_bytes: i64,
+    pub checksum_sha256: String,
+    pub object_key: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateStatus {
+    Pending,
+    Processing,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct TemplateCandidate {
+    pub id: i64,
+    pub workbook_id: i64,
+    pub customer_id: i64,
+    pub sheet_name: String,
+    pub ordinal: i32,
+    pub status: CandidateStatus,
+    pub error: Option<String>,
+    pub product_model_hint: Option<String>,
+    /// 用户确认后的正式产品型号；为空表示尚未确认。
+    pub product_model_id: Option<i64>,
+    pub template_id: Option<i64>,
+    pub file: TemplateFile,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct CandidateCell {
+    pub reference: String,
+    pub value: String,
+    pub style_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct CandidatePreview {
+    pub candidate_id: i64,
+    pub sheet_name: String,
+    pub cells: Vec<CandidateCell>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 pub struct TemplateVersion {
     pub id: i64,
     pub customer_id: i64,
+    pub product_model_id: Option<i64>,
     pub product_model: Option<String>,
     pub version: Option<i32>,
     pub status: TemplateStatus,
@@ -97,7 +149,7 @@ pub enum ParseSuggestionStatus {
 pub struct TemplateParseSuggestion {
     pub template_id: i64,
     pub status: ParseSuggestionStatus,
-    pub product_model: Option<String>,
+    pub product_model_id: Option<i64>,
     pub items: Vec<DetectionItemInput>,
     pub source_text: Option<String>,
     pub error: Option<String>,
@@ -213,6 +265,39 @@ pub trait Repo: Send + Sync {
         &self,
         template_id: i64,
     ) -> RepoResult<Option<TemplateParseSuggestion>>;
+
+    /// 在候选上确认产品型号，并创建或复用对应的报告模板。
+    async fn confirm_candidate(
+        &self,
+        candidate_id: i64,
+        product_model: &str,
+    ) -> RepoResult<TemplateVersion>;
+
+    async fn create_workbook(
+        &self,
+        _customer_id: i64,
+        _file: &TemplateFile,
+    ) -> RepoResult<TemplateWorkbook> {
+        Err(RepoError::Other(anyhow::anyhow!("工作簿候选未配置")))
+    }
+    async fn list_candidates(&self, _workbook_id: i64) -> RepoResult<Vec<TemplateCandidate>> {
+        Err(RepoError::Other(anyhow::anyhow!("工作簿候选未配置")))
+    }
+    async fn create_candidate(
+        &self,
+        _candidate: &TemplateCandidate,
+    ) -> RepoResult<TemplateCandidate> {
+        Err(RepoError::Other(anyhow::anyhow!("工作簿候选未配置")))
+    }
+    async fn update_candidate(
+        &self,
+        _candidate: &TemplateCandidate,
+    ) -> RepoResult<TemplateCandidate> {
+        Err(RepoError::Other(anyhow::anyhow!("工作簿候选未配置")))
+    }
+    async fn get_candidate(&self, _id: i64) -> RepoResult<Option<TemplateCandidate>> {
+        Err(RepoError::Other(anyhow::anyhow!("工作簿候选未配置")))
+    }
 }
 
 #[cfg(test)]

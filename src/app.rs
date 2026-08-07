@@ -42,6 +42,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .nest("/customers", crate::customers::router())
         .nest("/templates", crate::templates::router())
+        .nest("/template-workbooks", crate::workbooks::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()

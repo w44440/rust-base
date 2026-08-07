@@ -1,32 +1,33 @@
 -- 使用管理员账号连接到 postgres 系统库执行本文件。
 -- 只创建不存在的角色/数据库，不删除、不清空已有对象。
--- 可通过 psql -v APP_ROLE=qc -v APP_PASSWORD=qc 覆盖默认值。
-\if :{?APP_ROLE}
-\else
-\set APP_ROLE qc
-\endif
-\if :{?APP_PASSWORD}
-\else
-\set APP_PASSWORD qc
-\endif
+-- 如需修改角色名/密码，请直接修改下方 v_role / v_password 两个常量。
 
--- 首次安装时创建应用登录角色；已有角色只补 LOGIN/CREATEDB，不重置其密码。
-SELECT format(
-    'CREATE ROLE %I LOGIN PASSWORD %L CREATEDB',
-    :'APP_ROLE', :'APP_PASSWORD'
-)
-WHERE NOT EXISTS (
-    SELECT FROM pg_roles WHERE rolname = :'APP_ROLE'
-)\gexec
+-- 1) 创建应用登录角色（不存在则创建；已存在仅补 LOGIN/CREATEDB，不重置密码）
+DO $$
+DECLARE
+    v_role     text := 'qc';
+    v_password text := 'qc';
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = v_role) THEN
+        EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L CREATEDB', v_role, v_password);
+    ELSE
+        EXECUTE format('ALTER ROLE %I LOGIN CREATEDB', v_role);
+    END IF;
+END
+$$;
 
-SELECT format('ALTER ROLE %I LOGIN CREATEDB', :'APP_ROLE')\gexec
+-- 2) 创建数据库 qc_go / qc_go_test（不存在才创建）
+-- CREATE DATABASE 不能在事务块/DO 块中执行，因此通过 dblink 在独立连接里执行。
+CREATE EXTENSION IF NOT EXISTS dblink;
 
-SELECT format('CREATE DATABASE %I OWNER %I', 'qc_go', :'APP_ROLE')
-WHERE NOT EXISTS (
-    SELECT FROM pg_database WHERE datname = 'qc_go'
-)\gexec
+SELECT dblink_exec(
+           'dbname=postgres',
+           format('CREATE DATABASE %I OWNER %I', 'qc_go', 'qc')
+       )
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'qc_go');
 
-SELECT format('CREATE DATABASE %I OWNER %I', 'qc_go_test', :'APP_ROLE')
-WHERE NOT EXISTS (
-    SELECT FROM pg_database WHERE datname = 'qc_go_test'
-)\gexec
+SELECT dblink_exec(
+           'dbname=postgres',
+           format('CREATE DATABASE %I OWNER %I', 'qc_go_test', 'qc')
+       )
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'qc_go_test');

@@ -11,5 +11,7 @@ pub mod storage;
 pub mod telemetry;
 pub mod template_parser;
 pub mod templates;
+pub mod workbook;
+pub mod workbooks;
 
 pub use app::{AppState, build_router};

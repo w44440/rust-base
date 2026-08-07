@@ -38,6 +38,12 @@ impl ApiError {
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
+
+    /// 内部错误（对象存储、任务队列等基础设施故障）：记录详情，对外只暴露通用文案。
+    pub fn internal(error: impl std::fmt::Display) -> Self {
+        tracing::error!(error = %error, "内部错误");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "内部错误".to_string())
+    }
 }
 
 impl IntoResponse for ApiError {
