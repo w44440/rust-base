@@ -104,34 +104,35 @@ Authorization: Bearer <access_token>
 
 ### 前端、APISIX 与后端的关系
 
-三者使用同一个 Logto 租户，但承担不同角色：
+前端、APISIX 和 Rust API 使用同一个 Logto 租户，但承担不同角色：
 
 | 项目 | 作用 | 对应配置 |
 | --- | --- | --- |
-| 前端 Application | 登录并申请访问 API 的 access token | 前端自己的 Application 配置 |
-| APISIX Application | 让 APISIX 作为 OIDC 客户端接入 Logto | `client_id` / `client_secret` |
-| API Resource | 表示这个 token 要访问哪个 API，决定 JWT 的 `aud` | 后端的 `LOGTO_AUDIENCE` |
+| 前端 Application | 登录并申请访问 API 的 access token | 前端 Application 配置 API Resource |
+| API Resource | 表示 token 要访问哪个 API，决定 JWT 的 `aud` | 后端的 `LOGTO_AUDIENCE` |
+| APISIX | 校验 access token 后转发请求 | Issuer 或 OIDC discovery 配置 |
+| Rust API | 再次校验同一个 access token | `LOGTO_ISSUER`、`LOGTO_JWKS_URI`、`LOGTO_AUDIENCE` |
 
-请求使用同一个 access token：前端申请 token，APISIX 先校验并转发，Rust 后端再使用相同的 issuer、JWKS 和 audience 校验。APISIX Application 的 `client_id` 不等于 API Resource，也不等于后端的 `LOGTO_AUDIENCE`。
+请求使用同一个 access token：前端申请目标为 API Resource 的 token，APISIX 和 Rust API 都使用相同的 issuer、JWKS 和 audience 校验它。这里不需要额外创建 M2M Application；APISIX 不负责申请 token。
 
 生产环境中，Rust 服务可以只监听内网地址，由 APISIX 作为唯一的对外入口：
 
 ```text
 客户端 ── Bearer token ──> APISIX ── Authorization ──> Rust 后端
                               │                         │
-                              └─ 可选的第一层校验         └─ 后端最终校验
+                              └─ 第一层校验                └─ 后端再次校验
 ```
 
 当前后端需要收到原始的 `Authorization: Bearer <access_token>` 请求头。APISIX 的 upstream 指向 Rust 服务的内网地址，并且必须透传该请求头，不能改成只传递未经保护的用户身份请求头。
 
-在当前“APISIX 只做透传”的模式下，Logto 配置只需要写在 Rust 后端：
+Rust 后端配置 Logto：
 
 ```dotenv
 LOGTO_ISSUER=https://<你的租户>.logto.app/oidc
 LOGTO_AUDIENCE=<Logto API Resource Identifier>
 ```
 
-APISIX 只做反向代理时，不需要配置 `LOGTO_ISSUER`、`LOGTO_AUDIENCE` 或 JWKS；它只需要把 `Authorization` 请求头透传给后端。如果之后启用 APISIX 的 JWT/OIDC 鉴权插件，才需要在 APISIX 中配置相同的 issuer、JWKS 和 audience；后端仍保留独立校验，形成两层防护。
+APISIX 使用 Logto 的 issuer 或 OIDC discovery 配置获取验证信息。它校验通过后透传原始的 `Authorization: Bearer <access_token>` 请求头；Rust 后端再用自己的配置校验同一个 token。
 
 后端不应直接暴露公网，只允许 APISIX 访问其监听端口。
 
