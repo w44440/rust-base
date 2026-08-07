@@ -25,13 +25,22 @@ fn file(filename: &str, content: &[u8]) -> TemplateFile {
 async fn setup() -> Option<(PgPool, Arc<PgRepo>)> {
     // 本地测试优先读取专用测试环境；CI 可直接注入 DATABASE_URL。
     dotenvy::from_filename(".env.test").ok();
-    let url = std::env::var("DATABASE_URL").ok()?;
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            eprintln!("跳过：未设置 DATABASE_URL");
+            return None;
+        }
+    };
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(&url)
         .await
-        .ok()?;
-    sqlx::migrate!().run(&pool).await.ok()?;
+        .unwrap_or_else(|error| panic!("连接测试数据库失败：{error}"));
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("执行测试数据库迁移失败：{error}"));
     sqlx::query("TRUNCATE customers RESTART IDENTITY CASCADE")
         .execute(&pool)
         .await
